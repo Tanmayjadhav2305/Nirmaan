@@ -1,0 +1,32 @@
+# env / secrets
+.env
+.env.*
+!.env.example
+.env.neon.local
+**/apps/api/.env
+
+# deps / build
+**/node_modules/
+**/vendor/
+**/dist/
+**/build/
+**/.dart_tool/
+**/coverage/
+**/.phpunit.result.cache
+
+# Flutter
+**/ios/Pods/
+**/android/.gradle/
+**/android/local.properties
+**/*.iml
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# logs
+*.log
+npm-debug.log*

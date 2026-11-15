@@ -1,0 +1,135 @@
+.wrap {
+  position: relative;
+  flex: 1;
+  max-width: 420px;
+  min-width: 0;
+}
+
+.inputWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch);
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.inputWrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.icon {
+  color: var(--text-faint);
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  outline: none;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.input::placeholder {
+  color: var(--text-faint);
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  max-height: min(420px, 60vh);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-shell);
+  animation: fadeUp var(--dur-med) var(--ease-out);
+}
+
+.hint,
+.empty,
+.error {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.groupLabel {
+  padding: 8px 14px 4px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+
+.hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.hit:hover,
+.hitActive {
+  background: var(--surface-hover);
+}
+
+.hitTitle {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.hitMeta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.hitType {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .wrap {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+
+  .panel {
+    position: fixed;
+    left: var(--space-3);
+    right: var(--space-3);
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    width: auto;
+    max-height: min(70vh, 480px);
+  }
+}

@@ -1,0 +1,78 @@
+.viewport {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-shell);
+  color: var(--text);
+  animation: toastIn var(--dur-med) var(--ease-out);
+}
+
+.toast[data-leaving="true"] {
+  animation: toastOut var(--dur-fast) var(--ease-in-out) forwards;
+}
+
+.success {
+  border-color: rgba(127, 217, 98, 0.35);
+}
+
+.error {
+  border-color: rgba(240, 113, 120, 0.4);
+}
+
+.info {
+  border-color: rgba(97, 175, 239, 0.35);
+}
+
+.body {
+  flex: 1;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.close {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.close:hover {
+  color: var(--text);
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toastOut {
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

@@ -1,0 +1,56 @@
+:root {
+  /* Industrial dark — construction ops, not generic AI purple */
+  --bg: #0b0d0c;
+  --bg-elevated: #121614;
+  --surface: #171b19;
+  --surface-hover: #1e2421;
+  --border: #2a322e;
+  --border-strong: #3d4a43;
+
+  --text: #e8eee9;
+  --text-muted: #8b9a91;
+  --text-faint: #5c6b62;
+
+  --accent: #2dd4bf;
+  --accent-dim: rgba(45, 212, 191, 0.14);
+  --accent-hover: #5eead4;
+
+  --danger: #f07178;
+  --warning: #e6c07b;
+  --success: #7fd962;
+  --info: #61afef;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --font-sans: "Sora", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --shadow-shell: 0 0 0 1px var(--border), 0 24px 48px rgba(0, 0, 0, 0.45);
+  --sidebar-width: 240px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
+  --dur-fast: 120ms;
+  --dur-med: 180ms;
+  --dur-slow: 280ms;
+
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(45, 212, 191, 0.55);
+  --z-toast: 1200;
+  --z-lightbox: 1300;
+  --z-drawer: 900;
+  --z-nav: 50;
+
+  --bp-sm: 640px;
+  --bp-md: 900px;
+  --touch: 44px;
+}
