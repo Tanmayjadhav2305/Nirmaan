@@ -20,7 +20,11 @@ return new class extends Migration
             $table->foreignId('set_by')->constrained('users')->restrictOnDelete();
             $table->timestamps();
 
-            $table->index(['project_id', 'supplier_id', 'material_id', 'applies_from']);
+            // Short name required: MySQL index identifiers max 64 chars.
+            $table->index(
+                ['project_id', 'supplier_id', 'material_id', 'applies_from'],
+                'agreed_rates_lookup_idx',
+            );
         });
 
         Schema::create('supplier_bills', function (Blueprint $table) {
