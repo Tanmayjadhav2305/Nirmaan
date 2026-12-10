@@ -18,19 +18,40 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Sohanlal Bhandari Realty site app for supervisors and engineers.">
+  <meta name="theme-color" content="#0F213D">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="nirmaan_mobile">
+  <meta name="apple-mobile-web-app-title" content="SB Realty">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>nirmaan_mobile</title>
+  <title>Sohanlal Bhandari Realty</title>
   <link rel="manifest" href="manifest.json">
+  <!-- Match the app background so there is no white flash while Flutter loads. -->
+  <!--
+    Lock the viewport so only Flutter's lists scroll. Without this the browser
+    scrolls the whole app and content slips under the bottom tabs.
+  -->
+  <style>
+    html, body {
+      background: #0F213D;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    body {
+      position: fixed;
+      inset: 0;
+    }
+  </style>
 </head>
 <body>
   <!--

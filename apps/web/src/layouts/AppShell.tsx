@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { logoutRequest } from "../api/auth";
 import { useAuth } from "../auth/AuthContext";
 import { NAV_SECTIONS } from "../auth/navConfig";
 import type { RoleCode } from "../auth/types";
 import { GlobalSearch } from "../components/GlobalSearch";
+import { ThemeToggle } from "../components/ThemeToggle";
 import { Button } from "../components/ui/Button";
 import { TopProgress } from "../components/ui/TopProgress";
+import { BRAND } from "../brand";
 import styles from "./AppShell.module.css";
 
 function pageTitle(pathname: string): string {
@@ -16,7 +18,7 @@ function pageTitle(pathname: string): string {
   if (/^\d+$/.test(last) && parts.length >= 2) {
     return parts[parts.length - 2].replaceAll("-", " ");
   }
-  return last.replaceAll("-", " ") || "Nirmaan";
+  return last.replaceAll("-", " ") || BRAND.name;
 }
 
 function NavSections({
@@ -40,7 +42,7 @@ function NavSections({
               <NavLink
                 key={item.path}
                 to={item.path}
-                end={item.path === "/"}
+                end={item.path === "/" || item.path === "/expenses"}
                 onClick={onNavigate}
                 className={({ isActive }) =>
                   `${styles.link} ${isActive ? styles.linkActive : ""}`
@@ -56,8 +58,119 @@ function NavSections({
   );
 }
 
+function ProjectSwitcher({
+  projects,
+  projectId,
+  onSelect,
+}: {
+  projects: Array<{ id: number; name: string }>;
+  projectId: number | null;
+  onSelect: (id: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const active = projects.find((p) => p.id === projectId) ?? projects[0];
+  const canSwitch = projects.length > 1;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!projects.length) {
+    return (
+      <div className={styles.project}>
+        <span className={styles.projectLabel}>Project</span>
+        <span className={styles.projectName}>No project</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.project} ref={rootRef}>
+      <span className={styles.projectLabel}>Working on</span>
+      <button
+        type="button"
+        className={`${styles.projectBtn} ${open ? styles.projectBtnOpen : ""}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={canSwitch ? listId : undefined}
+        disabled={!canSwitch}
+        onClick={() => canSwitch && setOpen((v) => !v)}
+      >
+        <span className={styles.projectIcon} aria-hidden>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4M9 9h.01M9 13h.01M9 17h.01" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+        <span className={styles.projectText}>
+          <span className={styles.projectName}>{active?.name ?? "Project"}</span>
+          {canSwitch ? (
+            <span className={styles.projectHint}>Tap to switch · {projects.length} sites</span>
+          ) : (
+            <span className={styles.projectHint}>Active site</span>
+          )}
+        </span>
+        {canSwitch ? (
+          <span className={styles.projectChevron} aria-hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="m6 9 6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        ) : null}
+      </button>
+
+      {open && canSwitch ? (
+        <ul id={listId} className={styles.projectMenu} role="listbox" aria-label="Projects">
+          {projects.map((p) => {
+            const selected = p.id === (projectId ?? active?.id);
+            return (
+              <li key={p.id} role="option" aria-selected={selected}>
+                <button
+                  type="button"
+                  className={`${styles.projectOption} ${selected ? styles.projectOptionActive : ""}`}
+                  onClick={() => {
+                    onSelect(p.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span className={styles.projectOptionIcon} aria-hidden>
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </span>
+                  <span className={styles.projectOptionName}>{p.name}</span>
+                  {selected ? (
+                    <span className={styles.projectCheck} aria-hidden>
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.4">
+                        <path d="M20 6 9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </span>
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function AppShell() {
-  const { user, token, logout, hasRole, projectId, setProjectId } = useAuth();
+  const { user, logout, hasRole, projectId, setProjectId } = useAuth();
   const location = useLocation();
   const projects = user?.projects ?? [];
   const title = pageTitle(location.pathname);
@@ -82,7 +195,7 @@ export function AppShell() {
 
   async function onLogout() {
     try {
-      if (token) await logoutRequest(token);
+      await logoutRequest();
     } catch {
       // Clear local session even if API is down.
     } finally {
@@ -91,33 +204,20 @@ export function AppShell() {
   }
 
   const projectBlock = (
-    <div className={styles.project}>
-      <span className={styles.projectLabel}>Project</span>
-      {projects.length > 1 ? (
-        <select
-          className={styles.projectSelect}
-          value={projectId ?? ""}
-          onChange={(e) => setProjectId(Number(e.target.value))}
-          aria-label="Select project"
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <span className={styles.projectName}>{projects[0]?.name ?? "No project"}</span>
-      )}
-    </div>
+    <ProjectSwitcher projects={projects} projectId={projectId} onSelect={setProjectId} />
   );
 
   const footerBlock = (
     <div className={styles.footer}>
-      <div className={styles.userMeta}>
+      <NavLink
+        to="/account"
+        className={styles.userMeta}
+        title="My account: password and signed-in devices"
+        onClick={() => setNavOpen(false)}
+      >
         <div className={styles.userName}>{user?.name}</div>
-        <div className={styles.userRole}>{user?.role.name}</div>
-      </div>
+        <div className={styles.userRole}>{user?.role.name} · My account</div>
+      </NavLink>
       <Button variant="ghost" onClick={onLogout}>
         Log out
       </Button>
@@ -130,11 +230,7 @@ export function AppShell() {
 
       <aside className={styles.sidebarDesktop} aria-label="Main navigation">
         <div className={styles.brand}>
-          <span className={styles.mark}>N</span>
-          <div>
-            <div className={styles.brandName}>Nirmaan</div>
-            <div className={styles.brandSub}>ERP</div>
-          </div>
+          <img src={BRAND.logo} alt={BRAND.name} className={styles.logo} />
         </div>
         {projectBlock}
         <NavSections hasRole={hasRole} />
@@ -152,11 +248,7 @@ export function AppShell() {
       >
         <div className={styles.drawerHeader}>
           <div className={styles.brand}>
-            <span className={styles.mark}>N</span>
-            <div>
-              <div className={styles.brandName}>Nirmaan</div>
-              <div className={styles.brandSub}>ERP</div>
-            </div>
+            <img src={BRAND.logo} alt={BRAND.name} className={styles.logo} />
           </div>
           <button
             type="button"
@@ -188,7 +280,10 @@ export function AppShell() {
             </button>
             <div className={styles.topbarTitle}>{title}</div>
           </div>
-          <GlobalSearch />
+          <div className={styles.topbarRight}>
+            <GlobalSearch />
+            <ThemeToggle />
+          </div>
         </header>
         <main className={styles.main}>
           <Outlet />

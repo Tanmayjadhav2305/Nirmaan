@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class BookingNote extends Model
 {
+    use Auditable;
+
     protected $fillable = [
         'booking_id',
         'user_id',
@@ -30,5 +33,10 @@ class BookingNote extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function auditSubject(): ?Model
+    {
+        return $this->booking;
     }
 }

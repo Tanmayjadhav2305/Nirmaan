@@ -14,10 +14,10 @@ class NirmaanBootstrapCommand extends Command
         {--email=owner@nirmaan.local : First owner email}
         {--password=password : First owner password}
         {--name=Owner : First owner name}
-        {--project=Son Signature : First project name}
-        {--code=son-signature : First project code}';
+        {--project= : Optional first project name (omit to create none)}
+        {--code= : Optional first project code (required with --project)}';
 
-    protected $description = 'Create roles + first owner + project so the app runs without demo seed data';
+    protected $description = 'Create roles + first owner so the app runs; projects are created in Settings';
 
     public function handle(): int
     {
@@ -57,20 +57,34 @@ class NirmaanBootstrapCommand extends Command
             ]);
         }
 
-        $project = Project::query()->firstOrCreate(
-            ['code' => (string) $this->option('code')],
-            [
-                'name' => (string) $this->option('project'),
-                'is_active' => true,
-                'geofence' => null,
-            ],
-        );
-
-        $user->projects()->syncWithoutDetaching([$project->id]);
-
         $this->info("Owner: {$user->email} / {$this->option('password')}");
-        $this->info("Project: {$project->name} ({$project->code})");
-        $this->comment('Use Settings in the web app to add users, masters, flats, labour, etc.');
+
+        $projectName = trim((string) $this->option('project'));
+        $projectCode = trim((string) $this->option('code'));
+
+        if ($projectName !== '' || $projectCode !== '') {
+            if ($projectName === '' || $projectCode === '') {
+                $this->error('Provide both --project and --code, or neither.');
+
+                return self::FAILURE;
+            }
+
+            $project = Project::query()->firstOrCreate(
+                ['code' => $projectCode],
+                [
+                    'name' => $projectName,
+                    'is_active' => true,
+                    'geofence' => null,
+                ],
+            );
+
+            $user->projects()->syncWithoutDetaching([$project->id]);
+            $this->info("Project: {$project->name} ({$project->code})");
+        } else {
+            $this->comment('No project created — add the first one in Settings after login.');
+        }
+
+        $this->comment('Use Settings in the web app to add projects, users, masters, flats, labour, etc.');
 
         return self::SUCCESS;
     }

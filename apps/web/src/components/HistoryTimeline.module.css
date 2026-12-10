@@ -1,0 +1,138 @@
+.wrap {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+}
+
+.item::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+}
+
+.item:last-child::before {
+  display: none;
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  margin-top: 4px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--bg-elevated);
+}
+
+.item[data-event="created"] .dot {
+  background: var(--accent);
+}
+
+.item[data-event="deleted"] .dot {
+  border-color: var(--danger);
+}
+
+.item[data-event="password_reset"] .dot {
+  border-color: var(--warning);
+}
+
+.body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.head strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.toggle,
+.more {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.toggle:hover,
+.more:hover {
+  text-decoration: underline;
+}
+
+.changes {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.changes th,
+.changes td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.changes tr:last-child th,
+.changes tr:last-child td {
+  border-bottom: 0;
+}
+
+.changes th {
+  width: 34%;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.from {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--danger);
+}

@@ -10,6 +10,7 @@ export type AuthUser = {
   id: number;
   name: string;
   email: string;
+  must_change_password?: boolean;
   role: { code: RoleCode; name: string };
   projects: Project[];
 };

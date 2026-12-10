@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   closeComplaint,
   createComplaint,
@@ -10,43 +10,101 @@ import {
   type Complaint,
   type ComplaintMasters,
 } from "../api/complaints";
+import { EMPTY_META, type PageMeta } from "../api/paging";
 import { useAuth } from "../auth/AuthContext";
+import { HistoryTimeline } from "../components/HistoryTimeline";
 import { Button } from "../components/ui/Button";
 import { ErrorBanner } from "../components/ui/ErrorBanner";
 import { ImageGallery } from "../components/ui/ImageGallery";
 import { Input } from "../components/ui/Input";
+import { FilterSelect, ListToolbar, Pager, SearchInput } from "../components/ui/ListControls";
+import { PhotoPicker } from "../components/ui/PhotoPicker";
+import { SkeletonRows } from "../components/ui/Skeleton";
 import { useToast } from "../components/ui/Toast";
+import { fmtDate } from "./billingUi";
 import billStyles from "./BillsPage.module.css";
 import board from "./CustomersBoard.module.css";
 import styles from "./DeliveriesPage.module.css";
+import { toUserMessage } from "../api/errors";
+
+
+const PHOTO_KIND_ORDER = ["customer", "before", "after"] as const;
+const PHOTO_KIND_LABEL: Record<(typeof PHOTO_KIND_ORDER)[number], string> = {
+  customer: "Customer photos",
+  before: "Before fix",
+  after: "After fix (proof)",
+};
 
 function statusLabel(status: string) {
   return status.replaceAll("_", " ");
 }
 
+const COMPLAINT_TABS = [
+  { key: "open", label: "Open" },
+  { key: "overdue", label: "Past fix-by" },
+  { key: "resolved", label: "Resolved" },
+  { key: "reopened", label: "Reopened" },
+  { key: "closed", label: "Closed" },
+  { key: "", label: "All" },
+] as const;
+
+const EMPTY_COMPLAINT_FILTERS = { q: "", engineer_id: "", type: "" };
+
 export function ComplaintsPage() {
   const { token, projectId } = useAuth();
   const navigate = useNavigate();
-  const [tab, setTab] = useState("open");
-  const [q, setQ] = useState("");
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<string>(() => {
+    const initial = searchParams.get("tab");
+    return COMPLAINT_TABS.some((t) => t.key === initial) ? (initial as string) : "open";
+  });
+  const [filters, setFilters] = useState(EMPTY_COMPLAINT_FILTERS);
+  const [page, setPage] = useState(1);
   const [rows, setRows] = useState<Complaint[]>([]);
+  const [meta, setMeta] = useState<PageMeta>(EMPTY_META);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [masters, setMasters] = useState<ComplaintMasters | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  async function load() {
+  const load = useCallback(async () => {
     if (!token) return;
+    setLoading(true);
     try {
-      const res = await fetchComplaints(token, tab, q || undefined);
+      const res = await fetchComplaints(token, { ...filters, tab, page });
       setRows(res.data);
+      setMeta(res.meta);
       setCounts(res.counts);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load complaints");
+      setError(toUserMessage(err, "Failed to load complaints"));
+    } finally {
+      setLoading(false);
     }
-  }
+  }, [token, filters, tab, page]);
 
   useEffect(() => {
     void load();
-  }, [token, tab, projectId]);
+  }, [load, projectId]);
+
+  useEffect(() => {
+    if (!token) return;
+    setPage(1);
+    fetchComplaintMasters(token)
+      .then(setMasters)
+      .catch(() => undefined);
+  }, [token, projectId]);
+
+  function patchFilters(next: Partial<typeof EMPTY_COMPLAINT_FILTERS>) {
+    setFilters((prev) => ({ ...prev, ...next }));
+    setPage(1);
+  }
+
+  const hasFilters = Object.values(filters).some(Boolean);
+  const typeOptions = (masters?.types ?? []).map((t) => {
+    const name = typeof t === "string" ? t : t.name;
+    return { value: name, label: name };
+  });
 
   return (
     <div className={styles.page}>
@@ -61,92 +119,129 @@ export function ComplaintsPage() {
         <Button onClick={() => navigate("/complaints/new")}>+ New complaint</Button>
       </header>
 
-      {error ? <p className={styles.error}>{error}</p> : null}
+      {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
 
-      <div className={styles.toolbar}>
-        <div className={billStyles.tabs}>
-          {(
-            [
-              { key: "open", label: "Open" },
-              { key: "resolved", label: "Resolved" },
-              { key: "closed", label: "Closed" },
-              { key: "reopened", label: "Reopened" },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              className={`${billStyles.tab} ${tab === t.key ? billStyles.tabActive : ""}`}
-              onClick={() => setTab(t.key)}
-            >
-              {t.label} {counts[t.key] ?? 0}
-            </button>
-          ))}
-        </div>
-        <div className={styles.search}>
-          <Input
-            label="Search"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="ID, customer, issue"
-          />
-          <Button variant="secondary" onClick={() => void load()}>
-            Search
-          </Button>
-        </div>
+      <div className={billStyles.tabs} role="tablist">
+        {COMPLAINT_TABS.map((t) => (
+          <button
+            key={t.key || "all"}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            className={`${billStyles.tab} ${tab === t.key ? billStyles.tabActive : ""}`}
+            onClick={() => {
+              setTab(t.key);
+              setPage(1);
+            }}
+          >
+            {t.label}
+            {t.key ? ` (${counts[t.key] ?? 0})` : ""}
+          </button>
+        ))}
       </div>
 
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Flat</th>
-              <th>Customer</th>
-              <th>Issue</th>
-              <th>With</th>
-              <th>Age</th>
-              <th>Fix by</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr
-                key={row.id}
-                style={{ cursor: "pointer" }}
-                onClick={() => navigate(`/complaints/${row.id}`)}
-              >
-                <td className={styles.mono}>
-                  {row.number}
-                  {row.reopen_count > 0 ? ` · R${row.reopen_count}` : ""}
-                </td>
-                <td>{row.flat?.label ?? "—"}</td>
-                <td>{row.customer_name}</td>
-                <td>
-                  {row.type}
-                  <div className={styles.empty}>{row.location}</div>
-                </td>
-                <td>{row.engineer?.name ?? "Unassigned"}</td>
-                <td>{row.age_days ?? 0}d</td>
-                <td style={{ color: row.is_overdue ? "#f87171" : undefined }}>
-                  {row.fix_by}
-                </td>
-                <td>{statusLabel(row.status)}</td>
-              </tr>
-            ))}
-            {!rows.length ? (
+      <ListToolbar canClear={hasFilters} onClear={() => patchFilters(EMPTY_COMPLAINT_FILTERS)}>
+        <SearchInput
+          value={filters.q}
+          onChange={(q) => patchFilters({ q })}
+          placeholder="Search ID, customer, mobile, issue"
+        />
+        <FilterSelect
+          label="Engineer"
+          allLabel="All engineers"
+          value={filters.engineer_id}
+          onChange={(engineer_id) => patchFilters({ engineer_id })}
+          options={(masters?.engineers ?? []).map((e) => ({ value: String(e.id), label: e.name }))}
+        />
+        <FilterSelect
+          label="Issue type"
+          allLabel="All types"
+          value={filters.type}
+          onChange={(type) => patchFilters({ type })}
+          options={typeOptions}
+        />
+      </ListToolbar>
+
+      {loading && !rows.length ? (
+        <SkeletonRows rows={6} cols={8} />
+      ) : (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
               <tr>
-                <td colSpan={8} className={styles.emptyCell}>
-                  No complaints in this tab.
-                </td>
+                <th>ID</th>
+                <th>Flat</th>
+                <th>Customer</th>
+                <th>Issue</th>
+                <th>With</th>
+                <th>Age</th>
+                <th>Fix by</th>
+                <th>Status</th>
               </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={row.id}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => navigate(`/complaints/${row.id}`)}
+                >
+                  <td className={styles.mono}>
+                    {row.number}
+                    {row.reopen_count > 0 ? ` · R${row.reopen_count}` : ""}
+                  </td>
+                  <td>{row.flat?.label ?? "—"}</td>
+                  <td>{row.customer_name}</td>
+                  <td>
+                    {row.type}
+                    <div className={styles.empty}>{row.location}</div>
+                  </td>
+                  <td>{row.engineer?.name ?? "Unassigned"}</td>
+                  <td>{row.age_days ?? 0}d</td>
+                  <td style={{ color: row.is_overdue ? "var(--danger)" : undefined }}>
+                    {fmtDate(row.fix_by)}
+                  </td>
+                  <td>{statusLabel(row.status)}</td>
+                </tr>
+              ))}
+              {!rows.length ? (
+                <tr>
+                  <td colSpan={8} className={styles.emptyCell}>
+                    {hasFilters ? "No complaints match these filters." : "No complaints in this tab."}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Pager meta={meta} noun="complaints" loading={loading} onPage={setPage} />
     </div>
   );
+}
+
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + Math.max(1, days));
+  return d.toISOString().slice(0, 10);
+}
+
+function complaintTypeMeta(
+  types: ComplaintMasters["types"],
+  name: string,
+): { default_sla_days: number; default_priority: string } {
+  const row = types.find((t) => (typeof t === "string" ? t : t.name) === name);
+  if (!row || typeof row === "string") {
+    return { default_sla_days: 3, default_priority: "medium" };
+  }
+  return {
+    default_sla_days: row.default_sla_days ?? 3,
+    default_priority: row.default_priority ?? "medium",
+  };
 }
 
 export function NewComplaintPage() {
@@ -154,17 +249,18 @@ export function NewComplaintPage() {
   const navigate = useNavigate();
   const [masters, setMasters] = useState<ComplaintMasters | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [photos, setPhotos] = useState<File[]>([]);
   const [form, setForm] = useState({
     booking_id: "",
     customer_name: "",
     customer_mobile: "",
     received_by: "WhatsApp",
-    type: "Leakage",
+    type: "",
     location: "",
     priority: "medium",
     description: "",
     assigned_engineer_id: "",
-    fix_by: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+    fix_by: "",
   });
 
   useEffect(() => {
@@ -172,11 +268,32 @@ export function NewComplaintPage() {
     void (async () => {
       const res = await fetchComplaintMasters(token);
       setMasters(res);
-      if (res.engineers[0]) {
-        setForm((f) => ({ ...f, assigned_engineer_id: String(res.engineers[0].id) }));
-      }
+      const firstType = res.types[0];
+      const typeName = firstType ? (typeof firstType === "string" ? firstType : firstType.name) : "";
+      const meta = typeName ? complaintTypeMeta(res.types, typeName) : null;
+      setForm((f) => ({
+        ...f,
+        assigned_engineer_id: res.engineers[0] ? String(res.engineers[0].id) : f.assigned_engineer_id,
+        type: typeName || f.type,
+        priority: meta?.default_priority ?? f.priority,
+        fix_by: meta ? addDaysIso(meta.default_sla_days) : f.fix_by,
+      }));
     })();
   }, [token]);
+
+  function onTypeChange(name: string) {
+    if (!masters) {
+      setForm((f) => ({ ...f, type: name }));
+      return;
+    }
+    const meta = complaintTypeMeta(masters.types, name);
+    setForm((f) => ({
+      ...f,
+      type: name,
+      priority: meta.default_priority,
+      fix_by: addDaysIso(meta.default_sla_days),
+    }));
+  }
 
   function onBooking(id: string) {
     const booking = masters?.bookings.find((b) => String(b.id) === id);
@@ -188,31 +305,51 @@ export function NewComplaintPage() {
     }));
   }
 
+  function onPhotos(files: FileList | null) {
+    const picked = Array.from(files ?? []);
+    const tooBig = picked.filter((f) => f.size > MAX_PHOTO_BYTES);
+    const ok = picked.filter((f) => f.size <= MAX_PHOTO_BYTES);
+    if (tooBig.length) {
+      const names = tooBig.map((f) => f.name).join(", ");
+      setError(
+        `${names} ${tooBig.length === 1 ? "is" : "are"} over 10 MB and ${tooBig.length === 1 ? "was" : "were"} skipped.`,
+      );
+    } else {
+      setError(null);
+    }
+    setPhotos((prev) => [...prev, ...ok]);
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!token) return;
     setError(null);
+    const fields: Record<string, string | number | null | undefined> = {
+      booking_id: form.booking_id ? Number(form.booking_id) : null,
+      flat_id: form.booking_id
+        ? masters?.bookings.find((b) => String(b.id) === form.booking_id)?.flat_id
+        : null,
+      customer_name: form.customer_name,
+      customer_mobile: form.customer_mobile || null,
+      received_by: form.received_by,
+      type: form.type,
+      location: form.location || null,
+      priority: form.priority,
+      description: form.description,
+      assigned_engineer_id: form.assigned_engineer_id ? Number(form.assigned_engineer_id) : null,
+      fix_by: form.fix_by,
+    };
+    const payload = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== null && value !== undefined && value !== "") payload.set(key, String(value));
+    }
+    photos.forEach((file) => payload.append("photos[]", file));
+
     try {
-      const res = await createComplaint(token, {
-        booking_id: form.booking_id ? Number(form.booking_id) : null,
-        flat_id: form.booking_id
-          ? masters?.bookings.find((b) => String(b.id) === form.booking_id)?.flat_id
-          : null,
-        customer_name: form.customer_name,
-        customer_mobile: form.customer_mobile || null,
-        received_by: form.received_by,
-        type: form.type,
-        location: form.location || null,
-        priority: form.priority,
-        description: form.description,
-        assigned_engineer_id: form.assigned_engineer_id
-          ? Number(form.assigned_engineer_id)
-          : null,
-        fix_by: form.fix_by,
-      });
+      const res = await createComplaint(token, payload);
       navigate(`/complaints/${res.data.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create complaint");
+      setError(toUserMessage(err, "Could not create complaint"));
     }
   }
 
@@ -256,7 +393,18 @@ export function NewComplaintPage() {
           <Input
             label="Mobile"
             value={form.customer_mobile}
-            onChange={(e) => setForm({ ...form, customer_mobile: e.target.value })}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                customer_mobile: e.target.value.replace(/\D/g, "").slice(0, 10),
+              })
+            }
+            type="tel"
+            inputMode="numeric"
+            maxLength={10}
+            pattern="[0-9]{10}"
+            title="10-digit mobile number"
+            hint="10-digit mobile number"
           />
           <label className={billStyles.field}>
             <span>Received by</span>
@@ -273,15 +421,16 @@ export function NewComplaintPage() {
           </label>
           <label className={billStyles.field}>
             <span>Type</span>
-            <select
-              value={form.type}
-              onChange={(e) => setForm({ ...form, type: e.target.value })}
-            >
+            <select value={form.type} onChange={(e) => onTypeChange(e.target.value)} required>
+              {(masters?.types ?? []).length === 0 ? (
+                <option value="">Add complaint types in Settings first</option>
+              ) : null}
               {(masters?.types ?? []).map((t) => {
                 const name = typeof t === "string" ? t : t.name;
+                const sla = typeof t === "string" ? null : t.default_sla_days;
                 return (
                   <option key={name} value={name}>
-                    {name}
+                    {sla != null ? `${name} · ${sla}d SLA` : name}
                   </option>
                 );
               })}
@@ -338,6 +487,12 @@ export function NewComplaintPage() {
             required
           />
         </label>
+        <PhotoPicker
+          label="Photos from the customer (optional)"
+          files={photos}
+          onAdd={onPhotos}
+          onRemove={(i) => setPhotos((prev) => prev.filter((_, j) => j !== i))}
+        />
         <Button type="submit">Create and assign</Button>
       </form>
     </div>
@@ -364,7 +519,7 @@ export function ComplaintDetailPage() {
       setComplaint(res.data);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load");
+      setError(toUserMessage(err, "Failed to load"));
     }
   }
 
@@ -380,7 +535,7 @@ export function ComplaintDetailPage() {
       setComplaint(res.data);
       toast.success("Complaint closed");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not close";
+      const message = toUserMessage(err, "Could not close");
       setError(message);
       toast.error(message);
     } finally {
@@ -401,7 +556,7 @@ export function ComplaintDetailPage() {
       setComplaint(res.data);
       toast.info("Complaint reopened");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not reopen";
+      const message = toUserMessage(err, "Could not reopen");
       setError(message);
       toast.error(message);
     } finally {
@@ -417,13 +572,13 @@ export function ComplaintDetailPage() {
     );
   }
 
-  const proofImages = (complaint.attachments ?? [])
-    .filter((a) => Boolean(a.url))
-    .map((a) => ({
-      id: a.id,
-      url: a.url as string,
-      kind: a.kind,
-    }));
+  const photoGroups = PHOTO_KIND_ORDER.map((kind) => ({
+    kind,
+    label: PHOTO_KIND_LABEL[kind],
+    images: (complaint.attachments ?? [])
+      .filter((a) => a.kind === kind && Boolean(a.url))
+      .map((a) => ({ id: a.id, url: a.url as string, kind: PHOTO_KIND_LABEL[kind] })),
+  })).filter((g) => g.images.length > 0);
 
   return (
     <div className={styles.page}>
@@ -464,8 +619,21 @@ export function ComplaintDetailPage() {
               </article>
             ))}
           </div>
-          <h2 style={{ marginTop: 24 }}>Proof photos</h2>
-          <ImageGallery images={proofImages} emptyLabel="No proof photos yet. Engineer uploads after fix." />
+          <h2 style={{ marginTop: 24 }}>Photos</h2>
+          {photoGroups.length ? (
+            photoGroups.map((g) => (
+              <div key={g.kind} style={{ marginTop: 14 }}>
+                <p className={styles.lede} style={{ margin: "0 0 8px" }}>
+                  {g.label} · {g.images.length}
+                </p>
+                <ImageGallery images={g.images} />
+              </div>
+            ))
+          ) : (
+            <ImageGallery images={[]} emptyLabel="No photos yet. Customer photos and engineer before/after photos appear here." />
+          )}
+          <h2 style={{ marginTop: 24 }}>Change log</h2>
+          <HistoryTimeline module="complaint" id={complaint.id} refreshKey={complaint.status + (complaint.events?.length ?? 0)} />
         </section>
 
         <aside className={board.panel}>
@@ -484,7 +652,7 @@ export function ComplaintDetailPage() {
           </div>
           <div className={board.meta}>
             <span>Fix by</span>
-            <strong style={{ color: complaint.is_overdue ? "#f87171" : undefined }}>
+            <strong style={{ color: complaint.is_overdue ? "var(--danger)" : undefined }}>
               {complaint.fix_by}
             </strong>
           </div>

@@ -7,7 +7,16 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Nirmaan Mobile</string>
+	<string>SB Realty</string>
+	<key>NSCameraUsageDescription</key>
+	<string>SB Realty uses the camera to photograph delivered material, challans and completed repairs.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>SB Realty lets you attach photos of deliveries and repairs from your library.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\Storage;
 
 class DeliveryAttachment extends Model
 {
+    use Auditable;
+
     public const TYPE_MATERIAL_PHOTO = 'material_photo';
 
     public const TYPE_CHALLAN = 'challan';
@@ -41,5 +44,10 @@ class DeliveryAttachment extends Model
         }
 
         return Storage::disk($this->disk)->url($this->path);
+    }
+
+    public function auditSubject(): ?Model
+    {
+        return $this->delivery;
     }
 }

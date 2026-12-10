@@ -29,15 +29,15 @@
 }
 
 .success {
-  border-color: rgba(127, 217, 98, 0.35);
+  border-color: var(--success-border);
 }
 
 .error {
-  border-color: rgba(240, 113, 120, 0.4);
+  border-color: var(--danger-border);
 }
 
 .info {
-  border-color: rgba(97, 175, 239, 0.35);
+  border-color: var(--info-border);
 }
 
 .body {

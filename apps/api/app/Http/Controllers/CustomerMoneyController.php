@@ -6,7 +6,9 @@ use App\Models\Booking;
 use App\Models\BookingPayment;
 use App\Models\BookingRefund;
 use App\Models\Role;
+use App\Support\Listing;
 use App\Support\ProjectAccess;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -22,58 +24,86 @@ class CustomerMoneyController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
-        $pendingBookings = Booking::query()
-            ->with('flat:id,wing,number')
-            ->where('project_id', $project->id)
-            ->where('approval_status', Booking::APPROVAL_PENDING)
-            ->orderByDesc('created_at')
-            ->limit(50)
-            ->get()
-            ->map(fn (Booking $b) => $this->bookingBrief($b));
+        $sections = $this->sections($project->id, $request->string('q')->toString());
 
-        $pendingPayments = BookingPayment::query()
-            ->with(['booking:id,customer_name,customer_mobile,project_id', 'mode:id,name', 'creator:id,name'])
-            ->whereHas('booking', fn ($q) => $q->where('project_id', $project->id))
-            ->where('approval_status', BookingPayment::STATUS_PENDING)
-            ->orderByDesc('created_at')
-            ->limit(50)
-            ->get()
-            ->map(fn (BookingPayment $p) => $this->paymentBrief($p));
+        // One section, fully paged ("View all").
+        $only = $request->string('section')->toString();
+        if (isset($sections[$only])) {
+            [$query, $map] = $sections[$only];
+            $page = $query->paginate(Listing::perPage($request));
 
-        $pendingRefunds = BookingRefund::query()
-            ->with(['booking:id,customer_name,customer_mobile,project_id', 'mode:id,name', 'creator:id,name'])
-            ->whereHas('booking', fn ($q) => $q->where('project_id', $project->id))
-            ->where('status', BookingRefund::STATUS_PENDING)
-            ->orderByDesc('created_at')
-            ->limit(50)
-            ->get()
-            ->map(fn (BookingRefund $r) => $this->refundBrief($r));
+            return response()->json([
+                'data' => collect($page->items())->map($map)->values(),
+                'meta' => Listing::meta($page),
+            ]);
+        }
 
-        $cancelled = Booking::query()
-            ->with('flat:id,wing,number')
-            ->where('project_id', $project->id)
-            ->where('stage', Booking::STAGE_CANCELLED)
-            ->orderByDesc('cancelled_at')
-            ->limit(30)
-            ->get()
-            ->map(fn (Booking $b) => array_merge($this->bookingBrief($b), [
-                'cancel_reason' => $b->cancel_reason,
-                'cancelled_at' => $b->cancelled_at?->toIso8601String(),
-                'refundable' => $b->refundableAmount(),
-            ]));
+        $limit = min(max($request->integer('limit', 10), 1), 50);
+        $payload = [];
+        $summary = [];
+        foreach ($sections as $key => [$query, $map]) {
+            $summary[$key] = (clone $query)->count();
+            $payload[$key] = $query->limit($limit)->get()->map($map)->values();
+        }
 
         return response()->json([
             'summary' => [
-                'pending_booking_approvals' => $pendingBookings->count(),
-                'pending_payment_approvals' => $pendingPayments->count(),
-                'pending_refunds' => $pendingRefunds->count(),
-                'cancelled' => $cancelled->count(),
+                'pending_booking_approvals' => $summary['pending_bookings'],
+                'pending_payment_approvals' => $summary['pending_payments'],
+                'pending_refunds' => $summary['pending_refunds'],
+                'cancelled' => $summary['cancelled'],
             ],
-            'pending_bookings' => $pendingBookings,
-            'pending_payments' => $pendingPayments,
-            'pending_refunds' => $pendingRefunds,
-            'cancelled' => $cancelled,
+            ...$payload,
         ]);
+    }
+
+    /** @return array<string, array{0: Builder, 1: \Closure}> */
+    private function sections(int $projectId, string $term): array
+    {
+        $pendingBookings = Booking::query()
+            ->with('flat:id,wing,number')
+            ->where('project_id', $projectId)
+            ->where('approval_status', Booking::APPROVAL_PENDING)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+        Listing::search($pendingBookings, $term, ['customer_name', 'customer_mobile', 'flat.number']);
+
+        $pendingPayments = BookingPayment::query()
+            ->with(['booking:id,customer_name,customer_mobile,project_id', 'mode:id,name', 'creator:id,name'])
+            ->whereHas('booking', fn ($q) => $q->where('project_id', $projectId))
+            ->where('approval_status', BookingPayment::STATUS_PENDING)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+        Listing::search($pendingPayments, $term, ['reference', 'booking.customer_name', 'booking.customer_mobile']);
+
+        $pendingRefunds = BookingRefund::query()
+            ->with(['booking:id,customer_name,customer_mobile,project_id', 'mode:id,name', 'creator:id,name'])
+            ->whereHas('booking', fn ($q) => $q->where('project_id', $projectId))
+            ->where('status', BookingRefund::STATUS_PENDING)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+        Listing::search($pendingRefunds, $term, ['comments', 'booking.customer_name', 'booking.customer_mobile']);
+
+        $cancelled = Booking::query()
+            ->with('flat:id,wing,number')
+            ->withMoney()
+            ->where('project_id', $projectId)
+            ->where('stage', Booking::STAGE_CANCELLED)
+            ->orderByDesc('cancelled_at')
+            ->orderByDesc('id');
+        Listing::search($cancelled, $term, ['customer_name', 'customer_mobile', 'flat.number']);
+
+        return [
+            'pending_bookings' => [$pendingBookings, fn (Booking $b) => $this->bookingBrief($b)],
+            'pending_payments' => [$pendingPayments, fn (BookingPayment $p) => $this->paymentBrief($p)],
+            'pending_refunds' => [$pendingRefunds, fn (BookingRefund $r) => $this->refundBrief($r)],
+            'cancelled' => [$cancelled, fn (Booking $b) => array_merge($this->bookingBrief($b), [
+                'cancel_reason' => $b->cancel_reason,
+                'cancelled_at' => $b->cancelled_at?->toIso8601String(),
+                'refundable' => $b->refundableAmount(),
+                'available_to_refund' => $b->availableToRefund(),
+            ])],
+        ];
     }
 
     private function bookingBrief(Booking $b): array

@@ -1,4 +1,5 @@
 import { apiRequest } from "./client";
+import type { PageMeta } from "./paging";
 
 export type DeliverySummary = {
   material_id: number;
@@ -6,21 +7,31 @@ export type DeliverySummary = {
   unit: string;
   planned: number;
   received: number;
+  /** Latest agreed rate for this material+unit, if any. */
+  rate?: number | null;
+  received_amount?: number | null;
+  remaining_amount?: number | null;
+  planned_amount?: number | null;
 };
+
+export type DeliveryBillingStatus = "not_billed" | "billed";
 
 export type DeliveryRow = {
   id: number;
   number: string;
-  status: string;
+  status: DeliveryBillingStatus;
   quantity: number;
   unit: string;
   vehicle_no: string | null;
   challan_no: string | null;
+  remarks: string | null;
   received_at: string;
   gps_inside_boundary: boolean | null;
   supplier?: { id: number; name: string };
   material?: { id: number; name: string };
   unload_location?: { id: number; name: string } | null;
+  logger?: { id: number; name: string };
+  bill?: { id: number; bill_no: string; status: string } | null;
   proof_count?: number;
   attachments?: Array<{
     id: number;
@@ -33,29 +44,36 @@ export type DeliveriesResponse = {
   project: { id: number; name: string };
   summaries: DeliverySummary[];
   data: DeliveryRow[];
-  meta: { current_page: number; last_page: number; total: number };
+  meta: PageMeta;
 };
 
-export function fetchDeliveries(
-  token: string,
-  params: { projectId?: number; filter?: string; q?: string } = {},
-) {
+export type DeliveryFilters = {
+  billing?: DeliveryBillingStatus | "";
+  supplierId?: string;
+  materialId?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+  page?: number;
+};
+
+export function fetchDeliveries(token: string, filters: DeliveryFilters = {}) {
   const search = new URLSearchParams();
-  if (params.filter) search.set("filter", params.filter);
-  if (params.q) search.set("q", params.q);
-  if (params.projectId) search.set("project_id", String(params.projectId));
-  const qs = search.toString();
-  return apiRequest<DeliveriesResponse>(`/deliveries${qs ? `?${qs}` : ""}`, {
-    token,
-    headers: params.projectId
-      ? { "X-Project-Id": String(params.projectId) }
-      : undefined,
-  });
+  if (filters.billing) search.set("billing", filters.billing);
+  if (filters.supplierId) search.set("supplier_id", filters.supplierId);
+  if (filters.materialId) search.set("material_id", filters.materialId);
+  if (filters.from) search.set("from", filters.from);
+  if (filters.to) search.set("to", filters.to);
+  if (filters.q) search.set("q", filters.q);
+  if (filters.page && filters.page > 1) search.set("page", String(filters.page));
+  search.set("per_page", "25");
+  return apiRequest<DeliveriesResponse>(`/deliveries?${search.toString()}`, { token });
 }
 
-export function fetchDelivery(token: string, id: number, projectId?: number) {
-  return apiRequest<{ data: DeliveryRow }>(`/deliveries/${id}`, {
-    token,
-    headers: projectId ? { "X-Project-Id": String(projectId) } : undefined,
-  });
+export function fetchDelivery(token: string, id: number) {
+  return apiRequest<{ data: DeliveryRow }>(`/deliveries/${id}`, { token });
+}
+
+export function billingLabel(status: string) {
+  return status === "billed" ? "Billed" : "Not billed";
 }

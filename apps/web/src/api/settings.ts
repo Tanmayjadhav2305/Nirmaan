@@ -59,10 +59,49 @@ export function fetchSettingsUsers(token: string) {
       email: string;
       phone: string | null;
       is_active: boolean;
+      must_change_password: boolean;
+      locked_until: string | null;
+      last_login_at: string | null;
       role: { code: string; name: string } | null;
       projects: Array<{ id: number; name: string }>;
     }>;
   }>("/settings/users", { token });
+}
+
+export function signOutSettingsUser(token: string, id: number) {
+  return apiRequest<{ message: string }>(`/settings/users/${id}/sign-out`, {
+    method: "POST",
+    token,
+  });
+}
+
+export function unlockSettingsUser(token: string, id: number) {
+  return apiRequest(`/settings/users/${id}/unlock`, { method: "POST", token });
+}
+
+export type LoginEventRow = {
+  id: number;
+  user: { id: number; name: string } | null;
+  email: string;
+  event: string;
+  client: "web" | "app" | null;
+  device: string;
+  ip_address: string | null;
+  created_at: string | null;
+};
+
+export function fetchLoginEvents(
+  token: string,
+  params: { user_id?: number | null; event?: string | null; page?: number },
+) {
+  const qs = new URLSearchParams();
+  if (params.user_id) qs.set("user_id", String(params.user_id));
+  if (params.event) qs.set("event", params.event);
+  if (params.page) qs.set("page", String(params.page));
+  return apiRequest<{
+    data: LoginEventRow[];
+    meta: { current_page: number; last_page: number; total: number };
+  }>(`/settings/login-events?${qs.toString()}`, { token });
 }
 
 export function createSettingsUser(token: string, body: Record<string, unknown>) {
@@ -188,6 +227,18 @@ export function createUnloadLocation(token: string, body: Record<string, unknown
   });
 }
 
+export function updateUnloadLocation(
+  token: string,
+  id: number,
+  body: Record<string, unknown>,
+) {
+  return apiRequest(`/settings/unload-locations/${id}`, {
+    method: "PATCH",
+    token,
+    body: JSON.stringify(body),
+  });
+}
+
 export function fetchSettingsFlats(token: string) {
   return apiRequest<{
     data: Array<{
@@ -213,6 +264,14 @@ export function createFlat(token: string, body: Record<string, unknown>) {
 export function bulkCreateFlats(token: string, body: Record<string, unknown>) {
   return apiRequest<{ created: number }>("/settings/flats/bulk", {
     method: "POST",
+    token,
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateFlat(token: string, id: number, body: Record<string, unknown>) {
+  return apiRequest(`/settings/flats/${id}`, {
+    method: "PATCH",
     token,
     body: JSON.stringify(body),
   });
@@ -265,6 +324,18 @@ export function fetchComplaintTypes(token: string) {
 export function createComplaintType(token: string, body: Record<string, unknown>) {
   return apiRequest("/settings/complaint-types", {
     method: "POST",
+    token,
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateComplaintType(
+  token: string,
+  id: number,
+  body: Record<string, unknown>,
+) {
+  return apiRequest(`/settings/complaint-types/${id}`, {
+    method: "PATCH",
     token,
     body: JSON.stringify(body),
   });

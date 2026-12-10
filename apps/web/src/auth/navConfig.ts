@@ -11,7 +11,7 @@ export type NavSection = {
   items: NavItem[];
 };
 
-/** Role-filtered sidebar — matches PRD IA */
+/** Role-filtered sidebar */
 export const NAV_SECTIONS: NavSection[] = [
   {
     title: "",
@@ -28,7 +28,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { label: "Deliveries", path: "/materials/deliveries", roles: ["ks", "mc"] },
       {
-        label: "Supplier bills",
+        label: "Approve Bills",
         path: "/materials/bills",
         roles: ["ks", "mc"],
       },
@@ -38,15 +38,22 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: ["ks", "mc"],
       },
       {
-        label: "Reconciliation",
-        path: "/materials/reconciliation",
-        roles: ["ks", "mc"],
-      },
-      {
         label: "Customer money",
         path: "/materials/customer-money",
         roles: ["ks", "mc"],
       },
+      {
+        label: "Labour attendance",
+        path: "/materials/attendance",
+        roles: ["ks", "mc"],
+      },
+    ],
+  },
+  {
+    title: "Expenses",
+    items: [
+      { label: "Site expenses", path: "/expenses", roles: ["ks", "mc"] },
+      { label: "Expense register", path: "/expenses/register", roles: ["ks", "mc"] },
     ],
   },
   {
@@ -71,7 +78,9 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     title: "Settings",
     items: [
-      { label: "Users & masters", path: "/settings", roles: ["mc", "ks"] },
+      { label: "Users & masters", path: "/settings", roles: ["mc"] },
+      { label: "Suppliers & plans", path: "/settings", roles: ["ks"] },
+      { label: "Audit log", path: "/audit-log", roles: ["mc"] },
     ],
   },
 ];

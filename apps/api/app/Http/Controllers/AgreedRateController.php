@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AgreedRate;
 use App\Models\Role;
+use App\Support\Listing;
 use App\Support\ProjectAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,12 +20,21 @@ class AgreedRateController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
-        $rates = AgreedRate::query()
+        $query = AgreedRate::query()
             ->with(['supplier:id,name', 'material:id,name', 'setter:id,name'])
             ->where('project_id', $project->id)
             ->orderByDesc('applies_from')
-            ->orderBy('id')
-            ->get()
+            ->orderByDesc('id');
+        Listing::search($query, $request->string('q')->toString(), ['supplier.name', 'material.name']);
+        if ($request->filled('supplier_id')) {
+            $query->where('supplier_id', $request->integer('supplier_id'));
+        }
+        if ($request->filled('material_id')) {
+            $query->where('material_id', $request->integer('material_id'));
+        }
+
+        $page = $query->paginate(Listing::perPage($request));
+        $rates = collect($page->items())
             ->map(fn (AgreedRate $rate) => [
                 'id' => $rate->id,
                 'supplier' => ['id' => $rate->supplier->id, 'name' => $rate->supplier->name],
@@ -36,7 +46,7 @@ class AgreedRateController extends Controller
                 'set_by' => $rate->setter?->name,
             ]);
 
-        return response()->json(['data' => $rates]);
+        return response()->json(['data' => $rates, 'meta' => Listing::meta($page)]);
     }
 
     public function store(Request $request): JsonResponse

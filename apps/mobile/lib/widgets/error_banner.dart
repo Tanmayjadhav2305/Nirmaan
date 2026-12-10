@@ -24,15 +24,12 @@ class ErrorBanner extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Text(
-              message,
-              style: const TextStyle(color: NirmaanColors.danger, height: 1.35),
-            ),
+            child: Text(message, style: TextStyle(color: NirmaanColors.danger, height: 1.35)),
           ),
           if (onDismiss != null)
             GestureDetector(
               onTap: onDismiss,
-              child: const Padding(
+              child: Padding(
                 padding: EdgeInsets.only(left: 8),
                 child: Icon(Icons.close, size: 16, color: NirmaanColors.danger),
               ),

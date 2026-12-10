@@ -1,59 +1,130 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   addEnquiryNote,
+  clearEnquiryFollowUp,
   createEnquiry,
   ENQUIRY_STATUSES,
   fetchEnquiries,
   fetchEnquiry,
+  fetchFlats,
   updateEnquiryStatus,
   type Enquiry,
 } from "../api/customers";
+import { EMPTY_META, type PageMeta } from "../api/paging";
 import { useAuth } from "../auth/AuthContext";
 import { Button } from "../components/ui/Button";
 import { ErrorBanner } from "../components/ui/ErrorBanner";
 import { Input } from "../components/ui/Input";
+import { FilterSelect, ListToolbar, Pager, SearchInput } from "../components/ui/ListControls";
+import { PhoneInput } from "../components/ui/PhoneInput";
+import { ReasonDialog } from "../components/ui/ReasonDialog";
+import { SkeletonRows } from "../components/ui/Skeleton";
+import { isValidMobile } from "../lib/phone";
 import billStyles from "./BillsPage.module.css";
 import styles from "./DeliveriesPage.module.css";
+import { toUserMessage } from "../api/errors";
+
+import {
+  enquiryActivityTitle,
+  enquiryActivityWhen,
+  formatEnquiryActivityBody,
+} from "./enquiryActivity";
+
+const EMPTY_ENQUIRY_FILTERS = { q: "", interest: "", came_through: "" };
 
 export function EnquiriesPage() {
   const { token, projectId } = useAuth();
   const navigate = useNavigate();
   const [status, setStatus] = useState("");
+  const [filters, setFilters] = useState(EMPTY_ENQUIRY_FILTERS);
+  const [page, setPage] = useState(1);
   const [rows, setRows] = useState<Enquiry[]>([]);
+  const [meta, setMeta] = useState<PageMeta>(EMPTY_META);
+  const [sources, setSources] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<Enquiry | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lostReason, setLostReason] = useState("");
+  const [clearOpen, setClearOpen] = useState(false);
   const [note, setNote] = useState({ body: "", next_follow_up_at: "", task: "" });
-  const [form, setForm] = useState({
+  const allowedStatuses = selected?.allowed_statuses ?? [];
+  const [configurations, setConfigurations] = useState<string[]>([]);
+  const [configsLoading, setConfigsLoading] = useState(false);
+  const emptyForm = {
     name: "",
     mobile: "",
-    looking_for: "2 BHK",
+    looking_for: "",
     budget: "",
     interest: "Warm",
     came_through: "",
     notes: "",
     next_follow_up_at: "",
     next_follow_up_task: "",
-  });
+  };
+  const [form, setForm] = useState(emptyForm);
 
-  async function load() {
+  const load = useCallback(async () => {
     if (!token) return;
+    setLoading(true);
     try {
-      const res = await fetchEnquiries(token, status || undefined);
+      const res = await fetchEnquiries(token, { ...filters, status: status || undefined, page });
       setRows(res.data);
+      setMeta(res.meta);
       setCounts(res.counts);
+      setSources(res.sources);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load enquiries");
+      setError(toUserMessage(err, "Failed to load enquiries"));
+    } finally {
+      setLoading(false);
     }
-  }
+  }, [token, filters, status, page]);
 
   useEffect(() => {
     void load();
-  }, [token, status, projectId]);
+  }, [load, projectId]);
+
+  useEffect(() => {
+    setPage(1);
+    setSelected(null);
+  }, [projectId]);
+
+  function patchFilters(next: Partial<typeof EMPTY_ENQUIRY_FILTERS>) {
+    setFilters((prev) => ({ ...prev, ...next }));
+    setPage(1);
+  }
+
+  const hasFilters = Object.values(filters).some(Boolean);
+
+  async function openCreate() {
+    setShowCreate(true);
+    setForm(emptyForm);
+    if (!token) return;
+    setConfigsLoading(true);
+    try {
+      const res = await fetchFlats(token);
+      const configs = [...(res.configurations ?? [])].sort((a, b) => {
+        const na = Number.parseInt(a, 10);
+        const nb = Number.parseInt(b, 10);
+        if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
+        return a.localeCompare(b);
+      });
+      setConfigurations(configs);
+      // Pre-select the middle option when there are several (usually 2 BHK).
+      const preferred =
+        configs.find((c) => /^2\s*bhk$/i.test(c)) ??
+        configs[Math.min(1, Math.max(0, configs.length - 1))] ??
+        "";
+      setForm((prev) => ({ ...prev, looking_for: preferred }));
+    } catch {
+      setConfigurations([]);
+    } finally {
+      setConfigsLoading(false);
+    }
+  }
 
   async function open(row: Enquiry) {
     if (!token) return;
@@ -66,6 +137,10 @@ export function EnquiriesPage() {
   async function onCreate(e: FormEvent) {
     e.preventDefault();
     if (!token) return;
+    if (!isValidMobile(form.mobile, { required: true })) {
+      setError("Enter a valid 10-digit mobile number.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -81,20 +156,10 @@ export function EnquiriesPage() {
         next_follow_up_task: form.next_follow_up_task || null,
       });
       setShowCreate(false);
-      setForm({
-        name: "",
-        mobile: "",
-        looking_for: "2 BHK",
-        budget: "",
-        interest: "Warm",
-        came_through: "",
-        notes: "",
-        next_follow_up_at: "",
-        next_follow_up_task: "",
-      });
+      setForm(emptyForm);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create enquiry");
+      setError(toUserMessage(err, "Could not create enquiry"));
     } finally {
       setSaving(false);
     }
@@ -110,7 +175,7 @@ export function EnquiriesPage() {
       setSelected(res.data);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update status");
+      setError(toUserMessage(err, "Could not update status"));
     }
   }
 
@@ -127,7 +192,7 @@ export function EnquiriesPage() {
       setNote({ body: "", next_follow_up_at: "", task: "" });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save note");
+      setError(toUserMessage(err, "Could not save note"));
     }
   }
 
@@ -137,11 +202,8 @@ export function EnquiriesPage() {
         <div>
           <p className={styles.eyebrow}>Customers</p>
           <h1 className={styles.title}>Enquiries</h1>
-          <p className={styles.lede}>
-            Sales & CRM pipeline — create leads, follow up, then book when ready.
-          </p>
         </div>
-        <Button onClick={() => setShowCreate(true)}>+ New enquiry</Button>
+        <Button onClick={() => void openCreate()}>+ New enquiry</Button>
       </header>
 
       {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
@@ -161,14 +223,37 @@ export function EnquiriesPage() {
             key={tab.key || "all"}
             type="button"
             className={`${billStyles.tab} ${status === tab.key ? billStyles.tabActive : ""}`}
-            onClick={() => setStatus(tab.key)}
+            onClick={() => {
+              setStatus(tab.key);
+              setPage(1);
+            }}
           >
             {tab.label} ({tab.count ?? 0})
           </button>
         ))}
       </div>
 
-      <div className={styles.tableWrap}>
+      <ListToolbar canClear={hasFilters} onClear={() => patchFilters(EMPTY_ENQUIRY_FILTERS)}>
+        <SearchInput value={filters.q} onChange={(q) => patchFilters({ q })} placeholder="Search name, mobile, notes" />
+        <FilterSelect
+          label="Interest"
+          allLabel="Any interest"
+          value={filters.interest}
+          onChange={(interest) => patchFilters({ interest })}
+          options={["Hot", "Warm", "Cold"].map((v) => ({ value: v, label: v }))}
+        />
+        <FilterSelect
+          label="Came through"
+          allLabel="Any source"
+          value={filters.came_through}
+          onChange={(came_through) => patchFilters({ came_through })}
+          options={sources.map((v) => ({ value: v, label: v }))}
+        />
+      </ListToolbar>
+
+      {loading && !rows.length ? <SkeletonRows rows={6} cols={6} /> : null}
+
+      <div className={styles.tableWrap} hidden={loading && !rows.length}>
         <table className={styles.table}>
           <thead>
             <tr>
@@ -198,13 +283,17 @@ export function EnquiriesPage() {
             {!rows.length ? (
               <tr>
                 <td colSpan={6} className={styles.emptyCell}>
-                  No enquiries yet. Create one from Sales / CRM.
+                  {hasFilters || status
+                    ? "No enquiries match these filters."
+                    : "No enquiries yet. Add the first one with + New enquiry."}
                 </td>
               </tr>
             ) : null}
           </tbody>
         </table>
       </div>
+
+      <Pager meta={meta} noun="enquiries" loading={loading} onPage={setPage} />
 
       {showCreate ? (
         <div className={styles.drawerBackdrop} onClick={() => setShowCreate(false)}>
@@ -222,21 +311,45 @@ export function EnquiriesPage() {
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 required
               />
-              <Input
+              <PhoneInput
                 label="Mobile"
                 value={form.mobile}
-                onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+                onChange={(mobile) => setForm({ ...form, mobile })}
                 required
               />
-              <Input
-                label="Looking for"
-                value={form.looking_for}
-                onChange={(e) => setForm({ ...form, looking_for: e.target.value })}
-              />
+
+              <fieldset className={styles.choiceField}>
+                <legend>Looking for</legend>
+                {configsLoading ? (
+                  <p className={styles.choiceHint}>Loading flat types from this project…</p>
+                ) : configurations.length === 0 ? (
+                  <p className={styles.choiceHint}>
+                    No flat types available.
+                  </p>
+                ) : (
+                  <div className={styles.choiceRow} role="radiogroup" aria-label="Looking for">
+                    {configurations.map((config) => (
+                      <label key={config} className={styles.choice}>
+                        <input
+                          type="radio"
+                          name="looking_for"
+                          value={config}
+                          checked={form.looking_for === config}
+                          onChange={() => setForm({ ...form, looking_for: config })}
+                          required
+                        />
+                        {config}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </fieldset>
+
               <Input
                 label="Budget"
                 value={form.budget}
                 onChange={(e) => setForm({ ...form, budget: e.target.value })}
+                placeholder="Budget"
               />
               <label className={billStyles.field}>
                 <span>Interest</span>
@@ -254,17 +367,6 @@ export function EnquiriesPage() {
                 value={form.came_through}
                 onChange={(e) => setForm({ ...form, came_through: e.target.value })}
               />
-              <Input
-                label="Next follow-up"
-                type="date"
-                value={form.next_follow_up_at}
-                onChange={(e) => setForm({ ...form, next_follow_up_at: e.target.value })}
-              />
-              <Input
-                label="Follow-up task"
-                value={form.next_follow_up_task}
-                onChange={(e) => setForm({ ...form, next_follow_up_task: e.target.value })}
-              />
               <label className={billStyles.field} style={{ gridColumn: "1 / -1" }}>
                 <span>Notes</span>
                 <textarea
@@ -273,7 +375,28 @@ export function EnquiriesPage() {
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
                 />
               </label>
-              <Button type="submit" disabled={saving}>
+
+              <div className={`${styles.formSection} ${styles.formSectionOptional}`}>
+                <div className={styles.formSectionHead}>
+                  <strong>Follow-up</strong>
+                </div>
+                <div className={billStyles.grid}>
+                  <Input
+                    label="Next follow-up"
+                    type="date"
+                    value={form.next_follow_up_at}
+                    onChange={(e) => setForm({ ...form, next_follow_up_at: e.target.value })}
+                  />
+                  <Input
+                    label="Follow-up task"
+                    value={form.next_follow_up_task}
+                    onChange={(e) => setForm({ ...form, next_follow_up_task: e.target.value })}
+                    disabled={!form.next_follow_up_at}
+                  />
+                </div>
+              </div>
+
+              <Button type="submit" disabled={saving || (!configsLoading && configurations.length > 0 && !form.looking_for)}>
                 {saving ? "Saving…" : "Create enquiry"}
               </Button>
             </form>
@@ -315,22 +438,27 @@ export function EnquiriesPage() {
                 </p>
               ) : null}
 
-              {selected.status !== "booked" && selected.status !== "lost" ? (
+              {selected.status === "booked" ? (
+                <p className={styles.empty}>
+                  Booked. The status changes only through the booking; cancelling it reopens this
+                  enquiry.
+                </p>
+              ) : null}
+
+              {allowedStatuses.some((s) => s !== "lost") ? (
                 <div className={billStyles.actions}>
                   {ENQUIRY_STATUSES.filter(
-                    (s) =>
-                      s.key !== "booked" &&
-                      s.key !== "lost" &&
-                      s.key !== selected.status,
+                    (s) => s.key !== "lost" && allowedStatuses.includes(s.key),
                   ).map((s) => (
                     <Button key={s.key} variant="ghost" onClick={() => void onStatus(s.key)}>
-                      → {s.label}
+                      {selected.status === "lost" ? "Reopen → " : "→ "}
+                      {s.label}
                     </Button>
                   ))}
                 </div>
               ) : null}
 
-              {selected.status !== "booked" && selected.status !== "lost" ? (
+              {allowedStatuses.includes("lost") ? (
                 <div className={billStyles.grid}>
                   <Input
                     label="Lost reason (required to mark lost)"
@@ -361,9 +489,33 @@ export function EnquiriesPage() {
                 </div>
               ) : null}
 
-              <form className={billStyles.grid} onSubmit={onNote}>
+              {selected.next_follow_up_at ? (
+                <div className={styles.followUpBanner}>
+                  <div>
+                    <strong>Next follow-up</strong>
+                    <p>
+                      {new Date(selected.next_follow_up_at).toLocaleDateString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                      {selected.next_follow_up_task ? ` · ${selected.next_follow_up_task}` : ""}
+                    </p>
+                  </div>
+                  <Button variant="ghost" onClick={() => setClearOpen(true)}>
+                    Clear…
+                  </Button>
+                </div>
+              ) : (
+                <p className={styles.followUpEmpty}>No follow-up scheduled yet.</p>
+              )}
+
+              <form className={`${billStyles.grid} ${styles.activityComposer}`} onSubmit={onNote}>
+                <div className={styles.formSectionHead} style={{ gridColumn: "1 / -1" }}>
+                  <strong>Add note</strong>
+                </div>
                 <label className={billStyles.field} style={{ gridColumn: "1 / -1" }}>
-                  <span>Note / call log</span>
+                  <span>Note</span>
                   <textarea
                     rows={2}
                     value={note.body}
@@ -372,27 +524,70 @@ export function EnquiriesPage() {
                   />
                 </label>
                 <Input
-                  label="Next follow-up"
+                  label="Next follow-up (optional)"
                   type="date"
                   value={note.next_follow_up_at}
                   onChange={(e) => setNote({ ...note, next_follow_up_at: e.target.value })}
                 />
                 <Input
-                  label="Task"
+                  label="Follow-up task"
                   value={note.task}
                   onChange={(e) => setNote({ ...note, task: e.target.value })}
+                  placeholder="Reminder call"
+                  disabled={!note.next_follow_up_at && !selected.next_follow_up_at}
                 />
-                <Button type="submit">Save note</Button>
+                <Button type="submit">Add to timeline</Button>
               </form>
 
-              {(selected.activities ?? []).map((a) => (
-                <div key={a.id} className={styles.proof}>
-                  <span>
-                    {a.user} · {a.type}
-                  </span>
-                  <span>{a.body}</span>
+              {clearOpen ? (
+                <ReasonDialog
+                  title="Clear follow-up"
+                  description="Removes the scheduled follow-up. It stays visible in the activity timeline."
+                  confirmLabel="Clear follow-up"
+                  onClose={() => setClearOpen(false)}
+                  onConfirm={async (reason) => {
+                    if (!token) return;
+                    try {
+                      const res = await clearEnquiryFollowUp(token, selected.id, reason);
+                      setSelected(res.data);
+                      await load();
+                    } catch (err) {
+                      setError(toUserMessage(err, "Could not clear follow-up"));
+                    } finally {
+                      setClearOpen(false);
+                    }
+                  }}
+                />
+              ) : null}
+
+              <section className={styles.activitySection}>
+                <div className={styles.formSectionHead}>
+                  <strong>Activities</strong>
                 </div>
-              ))}
+                {(selected.activities ?? []).length ? (
+                  <ol className={styles.activityList}>
+                    {(selected.activities ?? []).map((a) => {
+                      const summary = formatEnquiryActivityBody(a.type, a.body);
+                      return (
+                        <li key={a.id} className={styles.activityItem} data-type={a.type}>
+                          <span className={styles.activityDot} aria-hidden="true" />
+                          <div className={styles.activityBody}>
+                            <div className={styles.activityHead}>
+                              <strong>{enquiryActivityTitle(a.type)}</strong>
+                              <span>
+                                {a.user ?? "Sales"} · {enquiryActivityWhen(a.created_at)}
+                              </span>
+                            </div>
+                            {summary ? <p>{summary}</p> : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : (
+                  <p className={styles.empty}>No activity yet.</p>
+                )}
+              </section>
             </div>
           </aside>
         </div>

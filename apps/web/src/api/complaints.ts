@@ -1,4 +1,5 @@
 import { apiRequest } from "./client";
+import { toQuery, type PageMeta } from "./paging";
 
 export type Complaint = {
   id: number;
@@ -55,14 +56,18 @@ export function fetchComplaintMasters(token: string) {
   return apiRequest<ComplaintMasters>("/complaints/masters", { token });
 }
 
-export function fetchComplaints(token: string, tab?: string, q?: string) {
-  const params = new URLSearchParams();
-  if (tab) params.set("tab", tab);
-  if (q) params.set("q", q);
-  params.set("mine", "0");
-  const qs = params.toString() ? `?${params}` : "";
-  return apiRequest<{ data: Complaint[]; counts: Record<string, number> }>(
-    `/complaints${qs}`,
+export type ComplaintFilters = {
+  tab?: string;
+  q?: string;
+  engineer_id?: string;
+  type?: string;
+  page?: number;
+  per_page?: number;
+};
+
+export function fetchComplaints(token: string, filters: ComplaintFilters = {}) {
+  return apiRequest<{ data: Complaint[]; meta: PageMeta; counts: Record<string, number> }>(
+    `/complaints${toQuery({ ...filters, mine: "0" })}`,
     { token },
   );
 }
@@ -71,11 +76,12 @@ export function fetchComplaint(token: string, id: number) {
   return apiRequest<{ data: Complaint }>(`/complaints/${id}`, { token });
 }
 
-export function createComplaint(token: string, body: Record<string, unknown>) {
+/** Pass FormData when attaching customer photos; plain objects are sent as JSON. */
+export function createComplaint(token: string, body: Record<string, unknown> | FormData) {
   return apiRequest<{ data: Complaint }>("/complaints", {
     method: "POST",
     token,
-    body: JSON.stringify(body),
+    body: body instanceof FormData ? body : JSON.stringify(body),
   });
 }
 

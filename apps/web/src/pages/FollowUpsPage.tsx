@@ -1,45 +1,97 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   fetchFollowUps,
   markEnquiryFollowUpDone,
   markFollowUpDone,
+  type FollowUpBucket,
+  type FollowUpFilters,
   type FollowUpItem,
 } from "../api/customers";
+import { EMPTY_META, type PageMeta } from "../api/paging";
 import { useAuth } from "../auth/AuthContext";
 import { Button } from "../components/ui/Button";
+import { FilterSelect, ListToolbar, SearchInput } from "../components/ui/ListControls";
 import board from "./CustomersBoard.module.css";
 import styles from "./DeliveriesPage.module.css";
+import { toUserMessage } from "../api/errors";
 
-const COLUMNS: Array<{ key: "overdue" | "today" | "this_week"; label: string }> = [
+
+const COLUMNS: Array<{ key: FollowUpBucket; label: string }> = [
   { key: "overdue", label: "Overdue" },
   { key: "today", label: "Today" },
   { key: "this_week", label: "This week" },
 ];
 
+const PER_PAGE = 20;
+
+type Column = { items: FollowUpItem[]; meta: PageMeta };
+
+const emptyColumns = (): Record<FollowUpBucket, Column> => ({
+  overdue: { items: [], meta: EMPTY_META },
+  today: { items: [], meta: EMPTY_META },
+  this_week: { items: [], meta: EMPTY_META },
+});
+
+const keyOf = (item: FollowUpItem) => `${item.kind}-${item.id}`;
+
 export function FollowUpsPage() {
   const { token, projectId } = useAuth();
   const navigate = useNavigate();
-  const [buckets, setBuckets] = useState<Record<string, FollowUpItem[]>>({
-    overdue: [],
-    today: [],
-    this_week: [],
-  });
+  const [columns, setColumns] = useState(emptyColumns);
+  const [q, setQ] = useState("");
+  const [kind, setKind] = useState<FollowUpFilters["kind"]>("");
+  const [loadingMore, setLoadingMore] = useState<FollowUpBucket | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function load() {
+  const load = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetchFollowUps(token);
-      setBuckets(res.data);
+      const res = await fetchFollowUps(token, { q, kind, per_page: PER_PAGE });
+      const next = emptyColumns();
+      for (const col of COLUMNS) {
+        next[col.key] = { items: res.data[col.key] ?? [], meta: res.meta[col.key] ?? EMPTY_META };
+      }
+      setColumns(next);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load follow-ups");
+      setError(toUserMessage(err, "Failed to load follow-ups"));
     }
-  }
+  }, [token, q, kind]);
 
   useEffect(() => {
     void load();
-  }, [token, projectId]);
+  }, [load, projectId]);
+
+  async function loadMore(bucket: FollowUpBucket) {
+    if (!token) return;
+    const current = columns[bucket];
+    setLoadingMore(bucket);
+    try {
+      const res = await fetchFollowUps(token, {
+        q,
+        kind,
+        bucket,
+        page: current.meta.current_page + 1,
+        per_page: PER_PAGE,
+      });
+      setColumns((prev) => {
+        const seen = new Set(prev[bucket].items.map(keyOf));
+        const added = (res.data[bucket] ?? []).filter((item) => !seen.has(keyOf(item)));
+        return {
+          ...prev,
+          [bucket]: {
+            items: [...prev[bucket].items, ...added],
+            meta: res.meta[bucket] ?? prev[bucket].meta,
+          },
+        };
+      });
+    } catch (err) {
+      setError(toUserMessage(err, "Failed to load more"));
+    } finally {
+      setLoadingMore(null);
+    }
+  }
 
   async function onDone(item: FollowUpItem) {
     if (!token) return;
@@ -51,7 +103,7 @@ export function FollowUpsPage() {
       }
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not mark done");
+      setError(toUserMessage(err, "Could not mark done"));
     }
   }
 
@@ -75,19 +127,39 @@ export function FollowUpsPage() {
         </div>
       </header>
 
+      <ListToolbar
+        canClear={!!q || !!kind}
+        onClear={() => {
+          setQ("");
+          setKind("");
+        }}
+      >
+        <SearchInput value={q} onChange={setQ} placeholder="Search name, mobile or flat" />
+        <FilterSelect
+          label="Type"
+          allLabel="Enquiries and bookings"
+          value={kind ?? ""}
+          onChange={(v) => setKind(v as FollowUpFilters["kind"])}
+          options={[
+            { value: "enquiry", label: "Enquiries" },
+            { value: "booking", label: "Bookings" },
+          ]}
+        />
+      </ListToolbar>
+
       {error ? <p className={styles.error}>{error}</p> : null}
 
       <div className={board.followColumns}>
         {COLUMNS.map((col) => {
-          const cards = buckets[col.key] ?? [];
+          const { items, meta } = columns[col.key];
           return (
             <section key={col.key} className={board.column}>
               <div className={board.columnHeader}>
                 <h2>{col.label}</h2>
-                <span>{cards.length}</span>
+                <span>{meta.total}</span>
               </div>
-              {cards.map((item) => (
-                <article key={`${item.kind}-${item.id}`} className={board.card} style={{ cursor: "default" }}>
+              {items.map((item) => (
+                <article key={keyOf(item)} className={board.card} style={{ cursor: "default" }}>
                   <div className={board.cardTop}>
                     <div>
                       <p className={board.cardName}>
@@ -103,7 +175,7 @@ export function FollowUpsPage() {
                   <p className={board.note}>
                     {item.next_follow_up_task ?? "Follow up"}
                     {item.next_follow_up_at
-                      ? ` · ${new Date(item.next_follow_up_at).toLocaleDateString()}`
+                      ? ` · ${new Date(item.next_follow_up_at).toLocaleDateString("en-IN")}`
                       : ""}
                   </p>
                   <div className={board.actions}>
@@ -114,8 +186,17 @@ export function FollowUpsPage() {
                   </div>
                 </article>
               ))}
-              {!cards.length ? (
-                <p className={styles.empty}>Nothing here.</p>
+              {!items.length ? <p className={styles.empty}>Nothing here.</p> : null}
+              {meta.current_page < meta.last_page ? (
+                <Button
+                  variant="secondary"
+                  disabled={loadingMore === col.key}
+                  onClick={() => void loadMore(col.key)}
+                >
+                  {loadingMore === col.key
+                    ? "Loading…"
+                    : `Load more (${(meta.total - items.length).toLocaleString("en-IN")} left)`}
+                </Button>
               ) : null}
             </section>
           );

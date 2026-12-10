@@ -49,7 +49,8 @@ class DashboardTest extends TestCase
             ->assertJsonStructure([
                 'kpis' => [
                     'bills_waiting',
-                    'savings_mtd',
+                    'approved_mtd',
+                    'not_billed_deliveries',
                     'follow_ups',
                     'complaints',
                 ],

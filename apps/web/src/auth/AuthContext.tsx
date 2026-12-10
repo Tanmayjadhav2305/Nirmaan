@@ -7,12 +7,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { meRequest } from "../api/auth";
 import { setDefaultProjectId } from "../api/client";
 import type { AuthUser, Project, RoleCode } from "./types";
 
-const TOKEN_KEY = "nirmaan_token";
+const LEGACY_TOKEN_KEY = "nirmaan_token";
 const USER_KEY = "nirmaan_user";
 const PROJECT_KEY = "nirmaan_project_id";
+// Pages pass `token` into API helpers and use it as a "signed in" flag. The real
+// credential is an httpOnly cookie that scripts cannot read.
+const SESSION_MARKER = "session";
 
 type AuthContextValue = {
   token: string | null;
@@ -21,7 +25,8 @@ type AuthContextValue = {
   projectId: number | null;
   project: Project | null;
   setProjectId: (id: number) => void;
-  loginLocal: (user: AuthUser, token: string) => void;
+  loginLocal: (user: AuthUser) => void;
+  setCurrentUser: (user: AuthUser) => void;
   logout: () => void;
   hasRole: (...roles: RoleCode[]) => boolean;
   refreshUserProjects: (projects: Project[]) => void;
@@ -45,10 +50,10 @@ function resolveProjectId(user: AuthUser | null, preferred: number | null): numb
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem(TOKEN_KEY),
-  );
-  const [user, setUser] = useState<AuthUser | null>(() => readStoredUser());
+  const [user, setUser] = useState<AuthUser | null>(() => {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    return readStoredUser();
+  });
   const [projectId, setProjectIdState] = useState<number | null>(() => {
     const stored = Number(localStorage.getItem(PROJECT_KEY) || 0) || null;
     return resolveProjectId(readStoredUser(), stored);
@@ -58,31 +63,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setDefaultProjectId(projectId);
   }, [projectId]);
 
-  const loginLocal = useCallback((nextUser: AuthUser, nextToken: string) => {
+  const setCurrentUser = useCallback((nextUser: AuthUser) => {
+    localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
+    setUser(nextUser);
+    setProjectIdState((current) => resolveProjectId(nextUser, current));
+  }, []);
+
+  const loginLocal = useCallback((nextUser: AuthUser) => {
     const storedPreferred = Number(localStorage.getItem(PROJECT_KEY) || 0) || null;
     const nextProjectId = resolveProjectId(nextUser, storedPreferred);
-    localStorage.setItem(TOKEN_KEY, nextToken);
     localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
     if (nextProjectId) {
       localStorage.setItem(PROJECT_KEY, String(nextProjectId));
     } else {
       localStorage.removeItem(PROJECT_KEY);
     }
-    setToken(nextToken);
     setUser(nextUser);
     setProjectIdState(nextProjectId);
     setDefaultProjectId(nextProjectId);
   }, []);
 
   const logout = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(PROJECT_KEY);
-    setToken(null);
     setUser(null);
     setProjectIdState(null);
     setDefaultProjectId(null);
   }, []);
+
+  const signedIn = user !== null;
+  useEffect(() => {
+    if (!signedIn) return;
+    meRequest()
+      .then((res) => setCurrentUser(res.user))
+      .catch(() => {
+        // A 401 is handled by the nirmaan:api-401 listener; offline keeps the cached profile.
+      });
+  }, [signedIn, setCurrentUser]);
 
   const setProjectId = useCallback(
     (id: number) => {
@@ -106,8 +123,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onUnauthorized = () => logout();
+    const onPasswordChangeRequired = () =>
+      setUser((prev) => (prev ? { ...prev, must_change_password: true } : prev));
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === USER_KEY && e.newValue === null) logout();
+    };
     window.addEventListener("nirmaan:api-401", onUnauthorized);
-    return () => window.removeEventListener("nirmaan:api-401", onUnauthorized);
+    window.addEventListener("nirmaan:password-change-required", onPasswordChangeRequired);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("nirmaan:api-401", onUnauthorized);
+      window.removeEventListener("nirmaan:password-change-required", onPasswordChangeRequired);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [logout]);
 
   const hasRole = useCallback(
@@ -125,28 +153,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      token,
+      token: user ? SESSION_MARKER : null,
       user,
-      isAuthenticated: Boolean(token && user),
+      isAuthenticated: user !== null,
       projectId,
       project,
       setProjectId,
       loginLocal,
+      setCurrentUser,
       logout,
       hasRole,
       refreshUserProjects,
     }),
-    [
-      token,
-      user,
-      projectId,
-      project,
-      setProjectId,
-      loginLocal,
-      logout,
-      hasRole,
-      refreshUserProjects,
-    ],
+    [user, projectId, project, setProjectId, loginLocal, setCurrentUser, logout, hasRole, refreshUserProjects],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

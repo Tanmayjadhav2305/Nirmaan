@@ -4,4 +4,6 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Profile builds are used for on-device performance checks against the local http API. -->
+    <application android:usesCleartextTraffic="true"/>
 </manifest>

@@ -11,7 +11,11 @@ use App\Models\LabourContractor;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\WhatsApp\WhatsAppNotifier;
+use App\Support\Listing;
+use App\Support\Phone;
 use App\Support\ProjectAccess;
+use App\Support\Uploads;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -59,17 +63,6 @@ class ComplaintController extends Controller
             ->orderBy('name')
             ->get(['id', 'name', 'default_sla_days', 'default_priority']);
 
-        if ($types->isEmpty()) {
-            $types = collect([
-                ['name' => 'Leakage', 'default_sla_days' => 2, 'default_priority' => 'high'],
-                ['name' => 'Door alignment', 'default_sla_days' => 3, 'default_priority' => 'medium'],
-                ['name' => 'Electrical', 'default_sla_days' => 2, 'default_priority' => 'high'],
-                ['name' => 'Plumbing', 'default_sla_days' => 3, 'default_priority' => 'medium'],
-                ['name' => 'Painting', 'default_sla_days' => 5, 'default_priority' => 'low'],
-                ['name' => 'Other', 'default_sla_days' => 3, 'default_priority' => 'medium'],
-            ]);
-        }
-
         return response()->json([
             'types' => $types,
             'priorities' => ['high', 'medium', 'low'],
@@ -77,6 +70,63 @@ class ComplaintController extends Controller
             'engineers' => $engineers,
             'labour' => $labour,
             'bookings' => $bookings,
+        ]);
+    }
+
+    /**
+     * Cross-project open-ticket attention for field roles (Home badges / switcher).
+     */
+    public function attention(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user->hasRole(Role::RM, Role::GJ, Role::MC)) {
+            return response()->json(['message' => 'Your role cannot view ticket attention.'], 403);
+        }
+
+        $projects = $user->projects()->orderBy('projects.name')->get(['projects.id', 'projects.name']);
+        $projectIds = $projects->pluck('id');
+
+        $query = Complaint::query()
+            ->whereIn('project_id', $projectIds)
+            ->whereIn('status', Complaint::OPEN_STATUSES);
+
+        // Engineers: only tickets assigned to them. Supervisors: all open on their sites.
+        if ($user->hasRole(Role::RM) && ! $user->hasRole(Role::PS, Role::MC)) {
+            $query->where('assigned_engineer_id', $user->id);
+        }
+
+        $open = $query->get(['id', 'project_id', 'fix_by', 'status', 'number', 'type', 'priority']);
+
+        $byProject = $projects->mapWithKeys(fn ($p) => [
+            $p->id => [
+                'project_id' => $p->id,
+                'project_name' => $p->name,
+                'open_count' => 0,
+                'overdue_count' => 0,
+            ],
+        ])->all();
+
+        foreach ($open as $complaint) {
+            if (! isset($byProject[$complaint->project_id])) {
+                continue;
+            }
+            $byProject[$complaint->project_id]['open_count']++;
+            if ($complaint->isOverdue()) {
+                $byProject[$complaint->project_id]['overdue_count']++;
+            }
+        }
+
+        $data = array_values($byProject);
+        $totalOpen = collect($data)->sum('open_count');
+        $totalOverdue = collect($data)->sum('overdue_count');
+
+        return response()->json([
+            'data' => $data,
+            'meta' => [
+                'total_open' => $totalOpen,
+                'total_overdue' => $totalOverdue,
+            ],
         ]);
     }
 
@@ -102,6 +152,16 @@ class ComplaintController extends Controller
             $query->where('assigned_engineer_id', $user->id);
         }
 
+        $countsBase = clone $query;
+
+        Listing::search($query, $request->string('q')->toString(), ['number', 'customer_name', 'customer_mobile', 'type', 'description']);
+        if ($request->filled('engineer_id')) {
+            $query->where('assigned_engineer_id', $request->integer('engineer_id'));
+        }
+        if ($request->filled('type')) {
+            $query->where('type', $request->string('type')->toString());
+        }
+
         $tab = $request->string('tab')->toString();
         if ($tab === 'open') {
             $query->whereIn('status', Complaint::OPEN_STATUSES);
@@ -111,38 +171,35 @@ class ComplaintController extends Controller
             $query->where('status', Complaint::STATUS_CLOSED);
         } elseif ($tab === 'reopened') {
             $query->where('status', Complaint::STATUS_REOPENED);
+        } elseif ($tab === 'overdue') {
+            $this->whereOverdue($query);
         }
 
-        if ($request->filled('q')) {
-            $q = '%'.$request->string('q').'%';
-            $query->where(function ($builder) use ($q) {
-                $builder->where('number', 'ilike', $q)
-                    ->orWhere('customer_name', 'ilike', $q)
-                    ->orWhere('type', 'ilike', $q)
-                    ->orWhere('description', 'ilike', $q);
-            });
-        }
+        $page = $query->orderBy('fix_by')->orderByDesc('id')->paginate(Listing::perPage($request, 25, 200));
 
-        $rows = $query->orderBy('fix_by')->orderByDesc('id')->get();
-
-        $countsBase = Complaint::query()->where('project_id', $project->id);
-        if ($user->hasRole(Role::RM) && ! $user->hasRole(Role::PS, Role::MC) && $request->boolean('mine', true)) {
-            $countsBase->where('assigned_engineer_id', $user->id);
-        }
-
-        $all = (clone $countsBase)->get(['status', 'fix_by']);
+        $statusCounts = (clone $countsBase)->selectRaw('status, COUNT(*) as c')->groupBy('status')->pluck('c', 'status');
         $counts = [
-            'open' => $all->whereIn('status', Complaint::OPEN_STATUSES)->count(),
-            'resolved' => $all->where('status', Complaint::STATUS_RESOLVED_TO_VERIFY)->count(),
-            'closed' => $all->where('status', Complaint::STATUS_CLOSED)->count(),
-            'reopened' => $all->where('status', Complaint::STATUS_REOPENED)->count(),
-            'overdue' => $all->filter(fn (Complaint $c) => $c->isOverdue())->count(),
+            'open' => (int) $statusCounts->only(Complaint::OPEN_STATUSES)->sum(),
+            'resolved' => (int) ($statusCounts[Complaint::STATUS_RESOLVED_TO_VERIFY] ?? 0),
+            'closed' => (int) ($statusCounts[Complaint::STATUS_CLOSED] ?? 0),
+            'reopened' => (int) ($statusCounts[Complaint::STATUS_REOPENED] ?? 0),
+            'overdue' => $this->whereOverdue(clone $countsBase)->count(),
         ];
 
         return response()->json([
             'counts' => $counts,
-            'data' => $rows->map(fn (Complaint $c) => $this->serialize($c)),
+            'data' => collect($page->items())->map(fn (Complaint $c) => $this->serialize($c))->values(),
+            'meta' => Listing::meta($page),
         ]);
+    }
+
+    /** Same rule as Complaint::isOverdue(), expressed in SQL. */
+    private function whereOverdue(Builder $query): Builder
+    {
+        return $query
+            ->whereNotIn('status', [Complaint::STATUS_CLOSED, Complaint::STATUS_RESOLVED_TO_VERIFY])
+            ->whereNotNull('fix_by')
+            ->whereDate('fix_by', '<', now()->toDateString());
     }
 
     public function store(Request $request): JsonResponse
@@ -164,7 +221,7 @@ class ComplaintController extends Controller
                 Rule::exists('flats', 'id')->where('project_id', $project->id),
             ],
             'customer_name' => ['required', 'string', 'max:120'],
-            'customer_mobile' => ['nullable', 'string', 'max:32'],
+            'customer_mobile' => Phone::optional(),
             'received_by' => ['nullable', 'string', 'max:64'],
             'type' => ['required', 'string', 'max:64'],
             'location' => ['nullable', 'string', 'max:255'],
@@ -307,28 +364,39 @@ class ComplaintController extends Controller
             'resolution_notes' => ['required', 'string', 'max:5000'],
             'done_by' => ['nullable', 'string', 'max:120'],
             'ponding_test' => ['nullable', Rule::in(['passed', 'failed', 'n_a'])],
+            // Single-file keys are still accepted so older app builds keep working.
             'before_photo' => ['nullable', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
-            'after_photo' => ['required', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
+            'after_photo' => ['required_without:after_photos', 'nullable', 'image', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
+            'before_photos' => ['nullable', 'array', 'max:8'],
+            'before_photos.*' => ['image', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
+            'after_photos' => ['required_without:after_photo', 'nullable', 'array', 'min:1', 'max:8'],
+            'after_photos.*' => ['image', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
+        ], [
+            'after_photo.required_without' => 'Add at least one proof photo of the finished work.',
+            'after_photos.required_without' => 'Add at least one proof photo of the finished work.',
         ]);
 
-        DB::transaction(function () use ($complaint, $data, $user, $request) {
-            if ($request->hasFile('before_photo')) {
-                $path = $request->file('before_photo')->store("complaints/{$complaint->id}", 'public');
-                ComplaintAttachment::query()->create([
-                    'complaint_id' => $complaint->id,
-                    'kind' => ComplaintAttachment::KIND_BEFORE,
-                    'path' => $path,
-                    'disk' => 'public',
-                ]);
-            }
+        $beforePhotos = Uploads::many($request, 'before_photo', 'before_photos');
+        $afterPhotos = Uploads::many($request, 'after_photo', 'after_photos');
 
-            $afterPath = $request->file('after_photo')->store("complaints/{$complaint->id}", 'public');
-            ComplaintAttachment::query()->create([
-                'complaint_id' => $complaint->id,
-                'kind' => ComplaintAttachment::KIND_AFTER,
-                'path' => $afterPath,
-                'disk' => 'public',
-            ]);
+        if ($afterPhotos === []) {
+            return response()->json([
+                'message' => 'Add at least one proof photo of the finished work.',
+                'errors' => ['after_photos' => ['Add at least one proof photo of the finished work.']],
+            ], 422);
+        }
+
+        DB::transaction(function () use ($complaint, $data, $user, $beforePhotos, $afterPhotos) {
+            foreach ([ComplaintAttachment::KIND_BEFORE => $beforePhotos, ComplaintAttachment::KIND_AFTER => $afterPhotos] as $kind => $files) {
+                foreach ($files as $file) {
+                    ComplaintAttachment::query()->create([
+                        'complaint_id' => $complaint->id,
+                        'kind' => $kind,
+                        'path' => $file->store("complaints/{$complaint->id}", 'public'),
+                        'disk' => 'public',
+                    ]);
+                }
+            }
 
             $complaint->update([
                 'status' => Complaint::STATUS_RESOLVED_TO_VERIFY,
@@ -457,7 +525,7 @@ class ComplaintController extends Controller
             'reopen_count' => $complaint->reopen_count,
             'resolved_at' => $complaint->resolved_at?->toIso8601String(),
             'closed_at' => $complaint->closed_at?->toIso8601String(),
-            'age_days' => $complaint->created_at?->diffInDays(now()),
+            'age_days' => $complaint->created_at ? (int) $complaint->created_at->diffInDays(now()) : null,
             'flat' => $complaint->flat ? [
                 'id' => $complaint->flat->id,
                 'label' => $complaint->flat->label(),

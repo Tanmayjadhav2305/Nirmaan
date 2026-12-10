@@ -7,6 +7,7 @@ use App\Models\Complaint;
 use App\Models\NotificationLog;
 use App\Models\Role;
 use App\Models\WhatsappMessage;
+use App\Support\Listing;
 use App\Support\ProjectAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,14 +24,17 @@ class WhatsAppInboxController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        $rows = WhatsappMessage::query()
+        $query = WhatsappMessage::query()
             ->with('contact')
             ->where('project_id', $project->id)
             ->where('direction', 'inbound')
             ->where('matched', false)
             ->orderByDesc('created_at')
-            ->limit(100)
-            ->get()
+            ->orderByDesc('id');
+        Listing::search($query, $request->string('q')->toString(), ['body', 'contact.wa_id', 'contact.profile_name']);
+
+        $page = $query->paginate(Listing::perPage($request));
+        $rows = collect($page->items())
             ->map(fn (WhatsappMessage $m) => [
                 'id' => $m->id,
                 'body' => $m->body,
@@ -40,7 +44,7 @@ class WhatsAppInboxController extends Controller
                 'created_at' => $m->created_at?->toIso8601String(),
             ]);
 
-        return response()->json(['data' => $rows]);
+        return response()->json(['data' => $rows, 'meta' => Listing::meta($page)]);
     }
 
     public function link(Request $request, WhatsappMessage $message): JsonResponse
@@ -107,14 +111,18 @@ class WhatsAppInboxController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        $rows = NotificationLog::query()
+        $query = NotificationLog::query()
             ->where('project_id', $project->id)
             ->where('channel', 'whatsapp')
-            ->orderByDesc('id')
-            ->limit(50)
-            ->get();
+            ->orderByDesc('id');
+        Listing::search($query, $request->string('q')->toString(), ['event', 'to_phone', 'error']);
+        if ($request->filled('status')) {
+            $query->where('status', $request->string('status')->toString());
+        }
 
-        return response()->json(['data' => $rows]);
+        $page = $query->paginate(Listing::perPage($request));
+
+        return response()->json(['data' => $page->items(), 'meta' => Listing::meta($page)]);
     }
 
     private function nextNumber(int $projectId): string

@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\Storage;
 
 class ComplaintAttachment extends Model
 {
+    use Auditable;
+
     public const KIND_CUSTOMER = 'customer';
 
     public const KIND_BEFORE = 'before';
@@ -43,5 +46,10 @@ class ComplaintAttachment extends Model
         }
 
         return Storage::disk($this->disk)->url($this->path);
+    }
+
+    public function auditSubject(): ?Model
+    {
+        return $this->complaint;
     }
 }

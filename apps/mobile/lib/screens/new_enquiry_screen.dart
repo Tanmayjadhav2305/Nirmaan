@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api/api_client.dart';
 import '../auth/auth_state.dart';
@@ -22,19 +23,56 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
   final _mobile = TextEditingController();
   final _cameThrough = TextEditingController();
   final _notes = TextEditingController();
+  final _followUpTask = TextEditingController();
   final _formKey = GlobalKey<FormState>();
 
-  final _configs = ['1 BHK', '2 BHK', '3 BHK'];
-  final Set<String> _lookingFor = {'2 BHK'};
-  String _budget = '₹75-80 L';
-  String _interest = 'Hot';
+  List<String> _configs = const [];
+  bool _configsLoading = true;
+  String? _lookingFor;
+  String _budget = '';
+  String _interest = 'Warm';
+  DateTime? _followUpAt;
   bool _saving = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _api = ApiClient(projectId: widget.auth.user?.primaryProjectId);
+    _api = ApiClient(projectId: widget.auth.activeProjectId ?? widget.auth.user?.primaryProjectId);
+    _loadConfigurations();
+  }
+
+  Future<void> _loadConfigurations() async {
+    try {
+      final data = await _api.get('/flats', token: widget.auth.token);
+      final raw = (data['configurations'] as List<dynamic>? ?? [])
+          .map((e) => '$e'.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      raw.sort((a, b) {
+        final na = int.tryParse(a);
+        final nb = int.tryParse(b);
+        if (na != null && nb != null && na != nb) return na.compareTo(nb);
+        return a.compareTo(b);
+      });
+      if (!mounted) return;
+      setState(() {
+        _configs = raw;
+        _lookingFor =
+            raw.cast<String?>().firstWhere(
+              (c) => RegExp(r'^2\s*bhk$', caseSensitive: false).hasMatch(c!),
+              orElse: () => null,
+            ) ??
+            (raw.isEmpty ? null : raw[raw.length > 1 ? 1 : 0]);
+        _configsLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _configs = const [];
+        _configsLoading = false;
+      });
+    }
   }
 
   @override
@@ -43,13 +81,14 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
     _mobile.dispose();
     _cameThrough.dispose();
     _notes.dispose();
+    _followUpTask.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-    if (_lookingFor.isEmpty) {
-      setState(() => _error = 'Select at least one configuration.');
+    if (_lookingFor == null || _lookingFor!.isEmpty) {
+      setState(() => _error = 'Select what they are looking for.');
       return;
     }
     setState(() {
@@ -63,11 +102,15 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
         body: {
           'name': _name.text.trim(),
           'mobile': _mobile.text.trim(),
-          'looking_for': _lookingFor.toList(),
-          'budget': _budget,
+          'looking_for': [_lookingFor],
+          'budget': _budget.trim().isEmpty ? null : _budget.trim(),
           'interest': _interest,
           'came_through': _cameThrough.text.trim().isEmpty ? null : _cameThrough.text.trim(),
           'notes': _notes.text.trim().isEmpty ? null : _notes.text.trim(),
+          'next_follow_up_at': _followUpAt?.toIso8601String().split('T').first,
+          'next_follow_up_task': _followUpAt == null || _followUpTask.text.trim().isEmpty
+              ? null
+              : _followUpTask.text.trim(),
         },
       );
       if (!mounted) return;
@@ -93,13 +136,8 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           children: [
-            const Text(
-              'Logged at site when someone visits.',
-              style: TextStyle(color: NirmaanColors.muted),
-            ),
-            const SizedBox(height: 16),
             TextFormField(
               controller: _name,
               decoration: const InputDecoration(labelText: 'Name'),
@@ -110,49 +148,56 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
             TextFormField(
               controller: _mobile,
               keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Mobile'),
+              maxLength: 10,
+              decoration: const InputDecoration(labelText: 'Mobile', counterText: ''),
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(10),
+              ],
               validator: (v) {
                 final value = v?.trim() ?? '';
                 if (value.isEmpty) return 'Mobile is required';
-                if (value.length < 10) return 'Enter a valid mobile number';
+                if (value.length != 10) return 'Enter a 10-digit mobile number';
                 return null;
               },
             ),
-            const SizedBox(height: 16),
-            const Text('Looking for', style: TextStyle(color: NirmaanColors.muted)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: _configs.map((c) {
-                final selected = _lookingFor.contains(c);
-                return FilterChip(
-                  label: Text(c),
-                  selected: selected,
-                  selectedColor: NirmaanColors.accent.withValues(alpha: 0.25),
-                  checkmarkColor: NirmaanColors.accent,
-                  onSelected: (v) {
-                    setState(() {
-                      if (v) {
-                        _lookingFor.add(c);
-                      } else {
-                        _lookingFor.remove(c);
-                      }
-                    });
-                  },
-                );
-              }).toList(),
+            const SizedBox(height: 18),
+            Text(
+              'Looking for',
+              style: TextStyle(color: NirmaanColors.muted, fontSize: 13, fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
+            const SizedBox(height: 8),
+            if (_configsLoading)
+              Text('Loading flat types…', style: TextStyle(color: NirmaanColors.faint, fontSize: 13))
+            else if (_configs.isEmpty)
+              Text(
+                'No flat types available.',
+                style: TextStyle(color: NirmaanColors.faint, fontSize: 13),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final c in _configs)
+                    ChoiceChip(
+                      label: Text(c),
+                      selected: _lookingFor == c,
+                      selectedColor: NirmaanColors.accentDim,
+                      checkmarkColor: NirmaanColors.accent,
+                      labelStyle: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: _lookingFor == c ? NirmaanColors.accent : NirmaanColors.text,
+                      ),
+                      onSelected: (_) => setState(() => _lookingFor = c),
+                    ),
+                ],
+              ),
+            const SizedBox(height: 14),
+            TextFormField(
               initialValue: _budget,
               decoration: const InputDecoration(labelText: 'Budget'),
-              dropdownColor: NirmaanColors.surface,
-              items: const [
-                DropdownMenuItem(value: '₹40-50 L', child: Text('₹40-50 L')),
-                DropdownMenuItem(value: '₹75-80 L', child: Text('₹75-80 L')),
-                DropdownMenuItem(value: '₹1 Cr+', child: Text('₹1 Cr+')),
-              ],
-              onChanged: (v) => setState(() => _budget = v ?? _budget),
+              onChanged: (v) => _budget = v,
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
@@ -177,12 +222,76 @@ class _NewEnquiryScreenState extends State<NewEnquiryScreen> {
               maxLines: 3,
               decoration: const InputDecoration(labelText: 'Notes'),
             ),
+            const SizedBox(height: 22),
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+              decoration: BoxDecoration(
+                color: NirmaanColors.bgElevated,
+                borderRadius: BorderRadius.circular(NirmaanRadius.md),
+                border: Border.all(color: NirmaanColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Follow-up',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: NirmaanColors.text),
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      _followUpAt == null
+                          ? 'Next follow-up date'
+                          : '${_followUpAt!.day.toString().padLeft(2, '0')}-${_followUpAt!.month.toString().padLeft(2, '0')}-${_followUpAt!.year}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: _followUpAt == null ? NirmaanColors.muted : NirmaanColors.text,
+                      ),
+                    ),
+                    trailing: Icon(
+                      _followUpAt == null ? Icons.event_outlined : Icons.event_available,
+                      color: NirmaanColors.accent,
+                    ),
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _followUpAt ?? DateTime.now().add(const Duration(days: 1)),
+                        firstDate: DateTime.now(),
+                        lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
+                      );
+                      if (picked != null) setState(() => _followUpAt = picked);
+                    },
+                  ),
+                  if (_followUpAt != null) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () => setState(() {
+                          _followUpAt = null;
+                          _followUpTask.clear();
+                        }),
+                        child: const Text('Clear date'),
+                      ),
+                    ),
+                    TextField(
+                      controller: _followUpTask,
+                      decoration: const InputDecoration(labelText: 'Follow-up task', hintText: 'Call about site visit'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
             if (_error != null) ...[
               const SizedBox(height: 12),
               ErrorBanner(message: _error!, onDismiss: () => setState(() => _error = null)),
             ],
             const SizedBox(height: 24),
-            LoadingButton(label: 'Save enquiry', loading: _saving, onPressed: _save),
+            LoadingButton(
+              label: 'Save enquiry',
+              loading: _saving,
+              onPressed: _configsLoading || (_configs.isNotEmpty && _lookingFor == null) ? null : _save,
+            ),
           ],
         ),
       ),

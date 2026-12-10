@@ -1,6 +1,3 @@
-import 'dart:convert';
-
-import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
 import 'api_client.dart';
@@ -28,25 +25,29 @@ class DeliveryMasters {
   }
 
   static List<Map<String, dynamic>> _list(dynamic value) {
-    return (value as List<dynamic>? ?? [])
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
+    return (value as List<dynamic>? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 }
 
 class DeliveryApi {
-  DeliveryApi({this.baseUrl = 'http://127.0.0.1:8000/api', this.projectId});
+  DeliveryApi({this.baseUrl, this.projectId});
 
-  final String baseUrl;
-  final int? projectId;
+  final String? baseUrl;
+  int? projectId;
   DeliveryMasters? _cachedMasters;
   DateTime? _mastersCachedAt;
+
+  void setProject(int? id) {
+    if (projectId == id) return;
+    projectId = id;
+    _cachedMasters = null;
+    _mastersCachedAt = null;
+  }
 
   ApiClient get _client => ApiClient(baseUrl: baseUrl, projectId: projectId);
 
   Future<DeliveryMasters> masters(String token, {bool force = false}) async {
-    final fresh = _mastersCachedAt != null &&
-        DateTime.now().difference(_mastersCachedAt!) < const Duration(minutes: 5);
+    final fresh = _mastersCachedAt != null && DateTime.now().difference(_mastersCachedAt!) < const Duration(minutes: 5);
     if (!force && _cachedMasters != null && fresh) {
       return _cachedMasters!;
     }
@@ -58,56 +59,30 @@ class DeliveryApi {
   }
 
   Future<List<Map<String, dynamic>>> today(String token) async {
-    final data = await _client.get(
-      '/deliveries',
-      token: token,
-      query: {'filter': 'this_week', 'per_page': '10'},
-    );
-    return (data['data'] as List<dynamic>? ?? [])
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
+    return list(token, filter: 'this_week', perPage: 10);
+  }
+
+  Future<List<Map<String, dynamic>>> list(String token, {String filter = 'this_week', int perPage = 50}) async {
+    final data = await _client.get('/deliveries', token: token, query: {'filter': filter, 'per_page': '$perPage'});
+    return (data['data'] as List<dynamic>? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
   Future<Map<String, dynamic>> create({
     required String token,
     required Map<String, String> fields,
-    XFile? materialPhoto,
-    XFile? challanPhoto,
+    List<XFile> materialPhotos = const [],
+    List<XFile> challanPhotos = const [],
   }) async {
-    final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/deliveries'));
-    request.headers['Accept'] = 'application/json';
-    request.headers['Authorization'] = 'Bearer $token';
-    if (projectId != null) {
-      request.headers['X-Project-Id'] = '$projectId';
-    }
-    request.fields.addAll(fields);
-
-    if (materialPhoto != null) {
-      final bytes = await materialPhoto.readAsBytes();
-      request.files.add(http.MultipartFile.fromBytes(
-        'material_photo',
-        bytes,
-        filename: materialPhoto.name,
-      ));
-    }
-    if (challanPhoto != null) {
-      final bytes = await challanPhoto.readAsBytes();
-      request.files.add(http.MultipartFile.fromBytes(
-        'challan_photo',
-        bytes,
-        filename: challanPhoto.name,
-      ));
-    }
-
-    final streamed = await request.send().timeout(const Duration(seconds: 45));
-    final body = await streamed.stream.bytesToString();
-    final data = body.isEmpty ? <String, dynamic>{} : jsonDecode(body) as Map<String, dynamic>;
-    if (streamed.statusCode >= 400) {
-      throw ApiException(
-        (data['message'] as String?) ?? 'Could not save delivery',
-        status: streamed.statusCode,
-      );
-    }
+    final data = await _client.multipart(
+      '/deliveries',
+      token: token,
+      fields: fields,
+      // Laravel reads `challan_photos[0]`, `challan_photos[1]`… as one array.
+      files: {
+        for (var i = 0; i < materialPhotos.length; i++) 'material_photos[$i]': materialPhotos[i],
+        for (var i = 0; i < challanPhotos.length; i++) 'challan_photos[$i]': challanPhotos[i],
+      },
+    );
     _mastersCachedAt = null; // refresh progress next open
     return data;
   }

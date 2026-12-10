@@ -12,17 +12,47 @@ body,
   min-height: 100%;
 }
 
+/* Keep scrolling; hide the visible scrollbar track */
+html {
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
 body {
   margin: 0;
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.45;
   color: var(--text);
-  background:
-    radial-gradient(1200px 600px at 10% -10%, rgba(45, 212, 191, 0.07), transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, rgba(97, 175, 239, 0.05), transparent 50%),
-    var(--bg);
+  background: var(--bg);
+  /* Amounts and quantities line up in tables and cards. */
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "cv11", "ss03";
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scrollbar-width: none;
+  transition:
+    background-color var(--dur-med) ease,
+    color var(--dur-med) ease;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: var(--text);
+  letter-spacing: -0.015em;
+}
+
+body::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 button,
@@ -43,7 +73,7 @@ a:hover {
 }
 
 ::selection {
-  background: var(--accent-dim);
+  background: var(--brand-dim);
   color: var(--text);
 }
 

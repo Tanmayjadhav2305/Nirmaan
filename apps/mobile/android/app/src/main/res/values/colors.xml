@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand navy behind the launch splash (matches NirmaanColors.navy). -->
+    <color name="nirmaan_splash">#0F213D</color>
+    <!-- Same as the light NirmaanColors.bg so keyboard transitions never flash a different colour. -->
+    <color name="nirmaan_bg">#F3F5F9</color>
+</resources>

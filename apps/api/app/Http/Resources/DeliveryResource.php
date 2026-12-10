@@ -2,10 +2,11 @@
 
 namespace App\Http\Resources;
 
+use App\Models\Delivery;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
-/** @mixin \App\Models\Delivery */
+/** @mixin Delivery */
 class DeliveryResource extends JsonResource
 {
     public function toArray(Request $request): array
@@ -18,6 +19,7 @@ class DeliveryResource extends JsonResource
             'unit' => $this->unit,
             'vehicle_no' => $this->vehicle_no,
             'challan_no' => $this->challan_no,
+            'remarks' => $this->remarks,
             'received_at' => $this->received_at?->toIso8601String(),
             'gps_inside_boundary' => $this->gps_inside_boundary,
             'gps_meta' => $this->gps_meta,
@@ -37,6 +39,11 @@ class DeliveryResource extends JsonResource
                 'id' => $this->logger->id,
                 'name' => $this->logger->name,
             ]),
+            'bill' => $this->whenLoaded('bills', fn () => ($bill = $this->bills->first()) ? [
+                'id' => $bill->id,
+                'bill_no' => $bill->bill_no,
+                'status' => $bill->status,
+            ] : null),
             'attachments' => $this->whenLoaded('attachments', fn () => $this->attachments->map(fn ($a) => [
                 'id' => $a->id,
                 'type' => $a->type,

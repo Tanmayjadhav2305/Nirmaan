@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class BookingRefund extends Model
 {
+    use Auditable;
+
     public const STATUS_PENDING = 'pending';
 
     public const STATUS_REJECTED = 'rejected';
@@ -36,6 +39,16 @@ class BookingRefund extends Model
         ];
     }
 
+    protected static function booted(): void
+    {
+        static::updating(function (BookingRefund $refund) {
+            if ($refund->getRawOriginal('status') !== self::STATUS_PENDING) {
+                throw new \LogicException('A decided refund cannot be changed; record a new entry instead.');
+            }
+        });
+        static::deleting(fn () => false);
+    }
+
     public function booking(): BelongsTo
     {
         return $this->belongsTo(Booking::class);
@@ -54,5 +67,10 @@ class BookingRefund extends Model
     public function reviewer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'reviewed_by');
+    }
+
+    public function auditSubject(): ?Model
+    {
+        return $this->booking;
     }
 }

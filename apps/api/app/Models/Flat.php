@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Flat extends Model
 {
+    use Auditable;
+
     public const STATUS_AVAILABLE = 'available';
 
     public const STATUS_RESERVED = 'reserved';
@@ -44,5 +47,10 @@ class Flat extends Model
     public function label(): string
     {
         return $this->wing.'-'.$this->number;
+    }
+
+    public function auditLabel(): ?string
+    {
+        return trim("{$this->wing}-{$this->number}", '-') ?: null;
     }
 }

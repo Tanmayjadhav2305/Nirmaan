@@ -1,28 +1,75 @@
+/*
+ * Sohanlal Bhandari Realty theme: deep navy for structure, the logo's teal and indigo for highlights and actions.
+ * Light is the default; [data-theme="dark"] on <html> switches every token.
+ * Pages use only these variables, never raw colours.
+ */
 :root {
-  /* Industrial dark — construction ops, not generic AI purple */
-  --bg: #0b0d0c;
-  --bg-elevated: #121614;
-  --surface: #171b19;
-  --surface-hover: #1e2421;
-  --border: #2a322e;
-  --border-strong: #3d4a43;
+  color-scheme: light;
 
-  --text: #e8eee9;
-  --text-muted: #8b9a91;
-  --text-faint: #5c6b62;
+  /* Surfaces */
+  --bg: #f3f5f9;
+  --bg-elevated: #f8fafc;
+  --surface: #ffffff;
+  --surface-hover: #f0f3f8;
+  --border: #e1e6ee;
+  --border-strong: #c8d1dd;
+  --field-bg: #ffffff;
+  --field-border: #cfd7e3;
 
-  --accent: #2dd4bf;
-  --accent-dim: rgba(45, 212, 191, 0.14);
-  --accent-hover: #5eead4;
+  /* Text */
+  --text: #0e1a2e;
+  --text-muted: #4a5a71;
+  --text-faint: #6b788b;
 
-  --danger: #f07178;
-  --warning: #e6c07b;
-  --success: #7fd962;
-  --info: #61afef;
+  /* Primary action (logo indigo) */
+  --accent: #2e4a86;
+  --accent-hover: #243b6c;
+  --accent-dim: rgba(46, 74, 134, 0.09);
+  --accent-border: rgba(46, 74, 134, 0.3);
+  --on-accent: #ffffff;
+
+  /* Brand highlight (logo teal) */
+  --brand: #1c9aa2;
+  --brand-strong: #0f7179;
+  --brand-dim: rgba(28, 154, 162, 0.14);
+  --on-brand: #ffffff;
+
+  /* Status */
+  --danger: #c2313b;
+  --danger-dim: rgba(194, 49, 59, 0.08);
+  --danger-border: rgba(194, 49, 59, 0.3);
+  --warning: #a35d00;
+  --warning-dim: rgba(217, 119, 6, 0.1);
+  --warning-border: rgba(217, 119, 6, 0.32);
+  --success: #157a43;
+  --success-dim: rgba(21, 122, 67, 0.08);
+  --success-border: rgba(21, 122, 67, 0.3);
+  --info: #1d5fd1;
+  --info-dim: rgba(29, 95, 209, 0.08);
+  --info-border: rgba(29, 95, 209, 0.28);
+
+  /* Sidebar stays deep navy in both modes */
+  --sidebar-bg: #0f213d;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-text: #c6d1e2;
+  --sidebar-muted: #8596b1;
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active-bg: rgba(59, 183, 188, 0.16);
+  --sidebar-active-text: #ffffff;
+  --sidebar-field: rgba(255, 255, 255, 0.06);
+
+  /* Chrome */
+  --topbar-bg: rgba(243, 245, 249, 0.86);
+  --overlay: rgba(14, 26, 46, 0.42);
+  --scrim: rgba(8, 13, 24, 0.9);
+  --shadow-sm: 0 1px 2px rgba(14, 26, 46, 0.05), 0 1px 3px rgba(14, 26, 46, 0.06);
+  --shadow-md: 0 4px 12px rgba(14, 26, 46, 0.08), 0 1px 3px rgba(14, 26, 46, 0.06);
+  --shadow-shell: 0 0 0 1px var(--border), 0 24px 48px rgba(14, 26, 46, 0.16);
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px rgba(46, 74, 134, 0.45);
 
   --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -32,11 +79,13 @@
   --space-6: 32px;
   --space-7: 48px;
 
-  --font-sans: "Sora", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Small uppercase labels and section titles */
+  --font-label: var(--font-sans);
+  /* Codes, references, file names */
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
 
-  --shadow-shell: 0 0 0 1px var(--border), 0 24px 48px rgba(0, 0, 0, 0.45);
-  --sidebar-width: 240px;
+  --sidebar-width: 248px;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
@@ -44,7 +93,6 @@
   --dur-med: 180ms;
   --dur-slow: 280ms;
 
-  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(45, 212, 191, 0.55);
   --z-toast: 1200;
   --z-lightbox: 1300;
   --z-drawer: 900;
@@ -53,4 +101,56 @@
   --bp-sm: 640px;
   --bp-md: 900px;
   --touch: 44px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b1220;
+  --bg-elevated: #0f182a;
+  --surface: #131d31;
+  --surface-hover: #1a263d;
+  --border: #233149;
+  --border-strong: #31435f;
+  --field-bg: #0f182a;
+  --field-border: #2c3c58;
+
+  --text: #e6ecf5;
+  --text-muted: #9eacc2;
+  --text-faint: #75849c;
+
+  --accent: #7f9ce0;
+  --accent-hover: #9db4ea;
+  --accent-dim: rgba(127, 156, 224, 0.15);
+  --accent-border: rgba(127, 156, 224, 0.38);
+  --on-accent: #0b1220;
+
+  --brand: #45c3c8;
+  --brand-strong: #5fd0d4;
+  --brand-dim: rgba(69, 195, 200, 0.15);
+  --on-brand: #052326;
+
+  --danger: #f47c80;
+  --danger-dim: rgba(244, 124, 128, 0.12);
+  --danger-border: rgba(244, 124, 128, 0.36);
+  --warning: #f3bc55;
+  --warning-dim: rgba(243, 188, 85, 0.12);
+  --warning-border: rgba(243, 188, 85, 0.36);
+  --success: #5bd38c;
+  --success-dim: rgba(91, 211, 140, 0.12);
+  --success-border: rgba(91, 211, 140, 0.34);
+  --info: #6aa8ff;
+  --info-dim: rgba(106, 168, 255, 0.12);
+  --info-border: rgba(106, 168, 255, 0.34);
+
+  --sidebar-bg: #081020;
+  --sidebar-border: rgba(255, 255, 255, 0.06);
+
+  --topbar-bg: rgba(11, 18, 32, 0.84);
+  --overlay: rgba(0, 0, 0, 0.55);
+  --scrim: rgba(3, 6, 12, 0.92);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.35);
+  --shadow-shell: 0 0 0 1px var(--border), 0 24px 48px rgba(0, 0, 0, 0.5);
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(127, 156, 224, 0.6);
 }

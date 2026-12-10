@@ -36,10 +36,10 @@
   bottom: 4px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(11, 13, 12, 0.75);
+  background: rgba(8, 13, 24, 0.72);
   color: var(--text);
   font-size: 10px;
-  font-family: var(--font-mono);
+  font-family: var(--font-label);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -48,7 +48,7 @@
   position: fixed;
   inset: 0;
   z-index: var(--z-lightbox);
-  background: rgba(5, 7, 6, 0.88);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;

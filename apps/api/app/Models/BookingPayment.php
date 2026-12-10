@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class BookingPayment extends Model
 {
+    use Auditable;
+
     public const STATUS_PENDING = 'pending';
 
     public const STATUS_APPROVED = 'approved';
@@ -25,6 +28,8 @@ class BookingPayment extends Model
         'approved_by',
         'approved_at',
         'rejection_reason',
+        'overpayment_reason',
+        'overpayment_authorized_by',
     ];
 
     protected function casts(): array
@@ -34,6 +39,16 @@ class BookingPayment extends Model
             'paid_on' => 'date',
             'approved_at' => 'datetime',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::updating(function (BookingPayment $payment) {
+            if ($payment->getRawOriginal('approval_status') !== self::STATUS_PENDING) {
+                throw new \LogicException('A decided payment cannot be changed; record a new entry instead.');
+            }
+        });
+        static::deleting(fn () => false);
     }
 
     public function booking(): BelongsTo
@@ -54,5 +69,15 @@ class BookingPayment extends Model
     public function approver(): BelongsTo
     {
         return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function overpaymentAuthorizer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'overpayment_authorized_by');
+    }
+
+    public function auditSubject(): ?Model
+    {
+        return $this->booking;
     }
 }

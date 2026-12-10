@@ -10,6 +10,8 @@ import { useNavigate } from "react-router-dom";
 import { globalSearch, type SearchHit } from "../api/search";
 import { useAuth } from "../auth/AuthContext";
 import styles from "./GlobalSearch.module.css";
+import { toUserMessage } from "../api/errors";
+
 
 const TYPE_LABEL: Record<string, string> = {
   delivery: "Delivery",
@@ -22,7 +24,13 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 export function GlobalSearch() {
-  const { token, projectId } = useAuth();
+  const { token, projectId, hasRole } = useAuth();
+  // Only name what this role can actually find (the API filters results the same way).
+  const placeholder = hasRole("mc")
+    ? "Search flats, customers, suppliers, bills…"
+    : hasRole("ks")
+      ? "Search deliveries, bills, suppliers…"
+      : "Search flats, enquiries, bookings, complaints…";
   const navigate = useNavigate();
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -59,7 +67,7 @@ export function GlobalSearch() {
           setOpen(true);
         } catch (err) {
           setHits([]);
-          setError(err instanceof Error ? err.message : "Search failed");
+          setError(toUserMessage(err, "Search failed"));
           setOpen(true);
         } finally {
           setLoading(false);
@@ -131,7 +139,7 @@ export function GlobalSearch() {
             if (query.trim().length >= 2 || hits.length || error) setOpen(true);
           }}
           onKeyDown={onKeyDown}
-          placeholder="Search flats, suppliers, bills…"
+          placeholder={placeholder}
           role="combobox"
           aria-expanded={open}
           aria-controls={listId}

@@ -2,21 +2,27 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Auditable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Support\Facades\Storage;
 
 class SupplierBill extends Model
 {
-    public const STATUS_TO_CHECK = 'to_check';
+    use Auditable;
 
-    public const STATUS_READY_FOR_TALLY = 'ready_for_tally';
+    public const STATUS_PENDING = 'pending';
 
-    public const STATUS_POSTED_IN_TALLY = 'posted_in_tally';
+    public const STATUS_APPROVED = 'approved';
 
     public const STATUS_SENT_BACK = 'sent_back';
+
+    /** Withdrawn by accounts. Deliveries are released; the bill number stays reserved. */
+    public const STATUS_CANCELLED = 'cancelled';
+
+    /** Bills that still hold their deliveries but have not marked them billed. */
+    public const OPEN_STATUSES = [self::STATUS_PENDING, self::STATUS_SENT_BACK];
 
     protected $fillable = [
         'project_id',
@@ -34,10 +40,9 @@ class SupplierBill extends Model
         'entered_by',
         'checked_by',
         'checked_at',
-        'bill_photo_path',
+        'approved_by',
+        'approved_at',
     ];
-
-    protected $appends = ['bill_photo_url'];
 
     protected function casts(): array
     {
@@ -50,14 +55,19 @@ class SupplierBill extends Model
             'approved_amount' => 'decimal:2',
             'saved_amount' => 'decimal:2',
             'checked_at' => 'datetime',
+            'approved_at' => 'datetime',
         ];
     }
 
-    public function getBillPhotoUrlAttribute(): ?string
+    /** Invoice pages and photos, oldest first. */
+    public function documents(): HasMany
     {
-        return $this->bill_photo_path
-            ? Storage::disk('public')->url($this->bill_photo_path)
-            : null;
+        return $this->hasMany(SupplierBillDocument::class)->orderBy('id');
+    }
+
+    public function isOpen(): bool
+    {
+        return in_array($this->status, self::OPEN_STATUSES, true);
     }
 
     public function project(): BelongsTo
@@ -80,8 +90,18 @@ class SupplierBill extends Model
         return $this->belongsToMany(Delivery::class, 'bill_delivery')->withTimestamps();
     }
 
+    public function events(): HasMany
+    {
+        return $this->hasMany(SupplierBillEvent::class)->orderBy('id');
+    }
+
     public function enterer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'entered_by');
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
     }
 }

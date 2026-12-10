@@ -12,8 +12,8 @@
   min-height: var(--touch);
   padding: 0 12px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
   transition:
     border-color var(--dur-fast) ease,
     box-shadow var(--dur-fast) ease;
@@ -53,8 +53,8 @@
   max-height: min(420px, 60vh);
   overflow: auto;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
   box-shadow: var(--shadow-shell);
   animation: fadeUp var(--dur-med) var(--ease-out);
 }
@@ -78,7 +78,7 @@
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-faint);
-  font-family: var(--font-mono);
+  font-family: var(--font-label);
 }
 
 .hit {
@@ -112,7 +112,7 @@
 
 .hitType {
   font-size: 10px;
-  font-family: var(--font-mono);
+  font-family: var(--font-label);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);

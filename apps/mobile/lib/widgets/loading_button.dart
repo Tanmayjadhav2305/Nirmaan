@@ -3,12 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme/nirmaan_theme.dart';
 
 class LoadingButton extends StatelessWidget {
-  const LoadingButton({
-    super.key,
-    required this.label,
-    required this.onPressed,
-    this.loading = false,
-  });
+  const LoadingButton({super.key, required this.label, required this.onPressed, this.loading = false});
 
   final String label;
   final VoidCallback? onPressed;
@@ -19,13 +14,10 @@ class LoadingButton extends StatelessWidget {
     return ElevatedButton(
       onPressed: loading ? null : onPressed,
       child: loading
-          ? const SizedBox(
+          ? SizedBox(
               height: 20,
               width: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: NirmaanColors.onAccent,
-              ),
+              child: CircularProgressIndicator(strokeWidth: 2, color: NirmaanColors.onAccent),
             )
           : Text(label),
     );

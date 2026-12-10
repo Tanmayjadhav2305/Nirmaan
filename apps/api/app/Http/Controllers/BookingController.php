@@ -6,12 +6,19 @@ use App\Models\Booking;
 use App\Models\BookingNote;
 use App\Models\BookingPayment;
 use App\Models\BookingRefund;
+use App\Models\BookingStageChange;
 use App\Models\Enquiry;
 use App\Models\Flat;
 use App\Models\PaymentMode;
 use App\Models\Role;
+use App\Services\Sales\BookingLedger;
+use App\Services\Sales\BookingLifecycle;
+use App\Services\Sales\FollowUps;
 use App\Services\WhatsApp\WhatsAppNotifier;
+use App\Support\Listing;
+use App\Support\Phone;
 use App\Support\ProjectAccess;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +26,12 @@ use Illuminate\Validation\Rule;
 
 class BookingController extends Controller
 {
+    public function __construct(
+        private readonly BookingLifecycle $lifecycle,
+        private readonly BookingLedger $ledger,
+        private readonly FollowUps $followUps,
+    ) {}
+
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -28,32 +41,54 @@ class BookingController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
-        $bookings = Booking::query()
-            ->with([
-                'flat:id,wing,number,configuration,carpet_area,status',
-                'notes' => fn ($q) => $q->latest()->limit(1),
-            ])
-            ->where('project_id', $project->id)
-            ->orderByDesc('booking_date')
-            ->get();
+        $filtered = Booking::query()->where('project_id', $project->id);
+        Listing::search($filtered, $request->string('q')->toString(), ['customer_name', 'customer_mobile', 'flat.number']);
+        if ($request->filled('wing')) {
+            $filtered->whereHas('flat', fn ($q) => $q->where('wing', $request->string('wing')->toString()));
+        }
+
+        $withRelations = [
+            'flat:id,wing,number,configuration,carpet_area,status',
+            'notes' => fn ($q) => $q->latest()->limit(1),
+        ];
+
+        $table = (clone $filtered)->with($withRelations)->withMoney()->orderByDesc('booking_date')->orderByDesc('id');
+        if (in_array($request->string('stage')->toString(), Booking::STAGES, true)) {
+            $table->where('stage', $request->string('stage')->toString());
+        }
+        $page = $table->paginate(Listing::perPage($request));
+
+        // The board shows the newest cards per stage; the count says how many exist in total.
+        $stageCounts = (clone $filtered)->selectRaw('stage, COUNT(*) as c')->groupBy('stage')->pluck('c', 'stage');
+        $perColumn = min(max($request->integer('per_column', 30), 1), 100);
+        $kanban = [];
+        foreach (Booking::STAGES as $stage) {
+            $kanban[$stage] = (clone $filtered)
+                ->with($withRelations)
+                ->withMoney()
+                ->where('stage', $stage)
+                ->orderByDesc('booking_date')
+                ->orderByDesc('id')
+                ->limit($perColumn)
+                ->get()
+                ->map(fn (Booking $b) => $this->serialize($b, withLatestNote: true))
+                ->values();
+        }
 
         $totalFlats = Flat::query()->where('project_id', $project->id)->count();
         $bookedFlats = Flat::query()->where('project_id', $project->id)->where('status', Flat::STATUS_BOOKED)->count();
-
-        $serialized = $bookings->map(fn (Booking $b) => $this->serialize($b, withLatestNote: true));
-
-        $kanban = [];
-        foreach (Booking::STAGES as $stage) {
-            $kanban[$stage] = $serialized->where('stage', $stage)->values();
-        }
+        $wings = Flat::query()->where('project_id', $project->id)->distinct()->orderBy('wing')->pluck('wing');
 
         return response()->json([
             'summary' => [
                 'booked' => $bookedFlats,
                 'total' => $totalFlats,
             ],
-            'data' => $serialized->values(),
+            'data' => collect($page->items())->map(fn (Booking $b) => $this->serialize($b, withLatestNote: true))->values(),
+            'meta' => Listing::meta($page),
             'kanban' => $kanban,
+            'stage_counts' => collect(Booking::STAGES)->mapWithKeys(fn ($s) => [$s => (int) ($stageCounts[$s] ?? 0)]),
+            'wings' => $wings,
         ]);
     }
 
@@ -66,53 +101,124 @@ class BookingController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
-        $today = now()->startOfDay();
-        $endOfToday = now()->endOfDay();
-        $endOfWeek = now()->endOfWeek();
+        // Bucket edges are computed in the business timezone (config app.timezone).
+        $now = now(config('app.timezone'));
+        $startOfToday = $now->copy()->startOfDay()->toDateTimeString();
+        $endOfToday = $now->copy()->endOfDay()->toDateTimeString();
+        $endOfWeek = $now->copy()->endOfWeek()->toDateTimeString();
 
-        $buckets = [
-            'overdue' => [],
-            'today' => [],
-            'this_week' => [],
+        $kind = in_array($request->string('kind')->toString(), ['booking', 'enquiry'], true) ? $request->string('kind')->toString() : '';
+        $term = $request->string('q')->toString();
+
+        $sources = [];
+        if ($kind !== 'enquiry') {
+            $q = Booking::query()
+                ->where('project_id', $project->id)
+                ->where('stage', '!=', Booking::STAGE_CANCELLED)
+                ->whereNotNull('next_follow_up_at')
+                ->where('next_follow_up_at', '<=', $endOfWeek);
+            $sources['booking'] = Listing::search($q, $term, ['customer_name', 'customer_mobile', 'flat.number']);
+        }
+        if ($kind !== 'booking') {
+            $q = Enquiry::query()
+                ->where('project_id', $project->id)
+                ->whereIn('status', Enquiry::OPEN_STATUSES)
+                ->whereNotNull('next_follow_up_at')
+                ->where('next_follow_up_at', '<=', $endOfWeek);
+            $sources['enquiry'] = Listing::search($q, $term, ['name', 'mobile']);
+        }
+
+        $ranges = [
+            'overdue' => fn ($q) => $q->where('next_follow_up_at', '<', $startOfToday),
+            'today' => fn ($q) => $q->whereBetween('next_follow_up_at', [$startOfToday, $endOfToday]),
+            'this_week' => fn ($q) => $q->where('next_follow_up_at', '>', $endOfToday),
         ];
 
+        $counts = array_fill_keys(array_keys($ranges), 0);
+        foreach ($sources as $source) {
+            $grouped = (clone $source)->toBase()
+                ->selectRaw(
+                    "CASE WHEN next_follow_up_at < ? THEN 'overdue' WHEN next_follow_up_at <= ? THEN 'today' ELSE 'this_week' END AS bucket, COUNT(*) AS c",
+                    [$startOfToday, $endOfToday],
+                )
+                ->groupBy('bucket')
+                ->pluck('c', 'bucket');
+            foreach ($grouped as $bucket => $c) {
+                $counts[$bucket] += (int) $c;
+            }
+        }
+
+        $only = array_key_exists($request->string('bucket')->toString(), $ranges) ? $request->string('bucket')->toString() : null;
+        $perPage = Listing::perPage($request, 20);
+        $data = [];
+        $meta = [];
+        foreach ($ranges as $bucket => $range) {
+            if ($only && $bucket !== $only) {
+                continue;
+            }
+            $page = $this->followUpPage($sources, $range, $perPage, $only ? max(1, $request->integer('page', 1)) : 1);
+            $data[$bucket] = $page['items'];
+            $meta[$bucket] = $page['meta'];
+        }
+
+        return response()->json([
+            'data' => $data,
+            'counts' => [...$counts, 'total' => array_sum($counts)],
+            'meta' => $meta,
+            'timezone' => config('app.timezone'),
+        ]);
+    }
+
+    /**
+     * One page of a bucket across bookings and enquiries, ordered by due time,
+     * then kind and id so rows never repeat or shift between pages.
+     *
+     * @param  array<string, Builder>  $sources
+     * @return array{items: list<array<string, mixed>>, meta: array<string, int>}
+     */
+    private function followUpPage(array $sources, \Closure $range, int $perPage, int $page): array
+    {
+        $union = null;
+        foreach ($sources as $kind => $source) {
+            $part = $range(clone $source)->toBase()->selectRaw("'{$kind}' AS kind, id, next_follow_up_at");
+            $union = $union ? $union->unionAll($part) : $part;
+        }
+
+        $paginator = DB::query()
+            ->fromSub($union, 'follow_ups')
+            ->orderBy('next_follow_up_at')
+            ->orderBy('kind')
+            ->orderBy('id')
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = collect($paginator->items());
         $bookings = Booking::query()
             ->with([
                 'flat:id,wing,number,configuration,carpet_area,status',
                 'notes' => fn ($q) => $q->latest()->limit(1),
             ])
-            ->where('project_id', $project->id)
-            ->where('stage', '!=', Booking::STAGE_CANCELLED)
-            ->whereNotNull('next_follow_up_at')
-            ->where('next_follow_up_at', '<=', $endOfWeek)
-            ->orderBy('next_follow_up_at')
-            ->get();
-
-        foreach ($bookings as $booking) {
-            $at = $booking->next_follow_up_at;
-            $item = $this->serialize($booking, withLatestNote: true);
-            $item['kind'] = 'booking';
-            $item['title'] = $booking->customer_name;
-            if ($at->lt($today)) {
-                $buckets['overdue'][] = $item;
-            } elseif ($at->lte($endOfToday)) {
-                $buckets['today'][] = $item;
-            } else {
-                $buckets['this_week'][] = $item;
-            }
-        }
-
+            ->withMoney()
+            ->whereIn('id', $rows->where('kind', 'booking')->pluck('id'))
+            ->get()
+            ->keyBy('id');
         $enquiries = Enquiry::query()
-            ->where('project_id', $project->id)
-            ->whereIn('status', Enquiry::OPEN_STATUSES)
-            ->whereNotNull('next_follow_up_at')
-            ->where('next_follow_up_at', '<=', $endOfWeek)
-            ->orderBy('next_follow_up_at')
-            ->get();
+            ->whereIn('id', $rows->where('kind', 'enquiry')->pluck('id'))
+            ->get()
+            ->keyBy('id');
 
-        foreach ($enquiries as $enquiry) {
-            $at = $enquiry->next_follow_up_at;
-            $item = [
+        $items = $rows->map(function ($row) use ($bookings, $enquiries) {
+            if ($row->kind === 'booking') {
+                $booking = $bookings[$row->id];
+
+                return [
+                    ...$this->serialize($booking, withLatestNote: true),
+                    'kind' => 'booking',
+                    'title' => $booking->customer_name,
+                ];
+            }
+            $enquiry = $enquiries[$row->id];
+
+            return [
                 'kind' => 'enquiry',
                 'id' => $enquiry->id,
                 'title' => $enquiry->name,
@@ -123,20 +229,9 @@ class BookingController extends Controller
                 'next_follow_up_task' => $enquiry->next_follow_up_task,
                 'href' => '/customers/enquiries',
             ];
-            if ($at->lt($today)) {
-                $buckets['overdue'][] = $item;
-            } elseif ($at->lte($endOfToday)) {
-                $buckets['today'][] = $item;
-            } else {
-                $buckets['this_week'][] = $item;
-            }
-        }
+        })->values()->all();
 
-        foreach ($buckets as $key => $items) {
-            usort($buckets[$key], fn ($a, $b) => strcmp($a['next_follow_up_at'] ?? '', $b['next_follow_up_at'] ?? ''));
-        }
-
-        return response()->json(['data' => $buckets]);
+        return ['items' => $items, 'meta' => Listing::meta($paginator)];
     }
 
     public function updateStage(Request $request, Booking $booking): JsonResponse
@@ -148,15 +243,25 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($booking->stage === Booking::STAGE_CANCELLED) {
-            return response()->json(['message' => 'Cancelled bookings cannot change stage.'], 422);
-        }
-
         $data = $request->validate([
-            'stage' => ['required', Rule::in(array_values(array_filter(Booking::STAGES, fn ($s) => $s !== Booking::STAGE_CANCELLED)))],
+            'stage' => ['required', Rule::in(Booking::FLOW)],
+            'override' => ['sometimes', 'boolean'],
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'confirm' => ['sometimes', 'boolean'],
+            'agreement_registration_no' => ['nullable', 'string', 'max:64'],
+            'agreement_registered_on' => ['nullable', 'date'],
+            'possession_on' => ['nullable', 'date'],
         ]);
 
-        $booking->update(['stage' => $data['stage']]);
+        $this->lifecycle->changeStage(
+            $booking,
+            $user,
+            $data['stage'],
+            array_intersect_key($data, array_flip(['agreement_registration_no', 'agreement_registered_on', 'possession_on'])),
+            override: (bool) ($data['override'] ?? false),
+            reason: $data['reason'] ?? null,
+            confirmed: (bool) ($data['confirm'] ?? false),
+        );
         $booking->load([
             'flat',
             'notes' => fn ($q) => $q->latest()->limit(1),
@@ -180,19 +285,9 @@ class BookingController extends Controller
             'task' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $note = BookingNote::query()->create([
-            'booking_id' => $booking->id,
-            'user_id' => $user->id,
-            'body' => $data['body'],
-            'next_follow_up_at' => $data['next_follow_up_at'] ?? null,
-            'task' => $data['task'] ?? null,
-        ]);
-
-        // Latest note sets next follow-up on the booking
-        $booking->update([
-            'next_follow_up_at' => $data['next_follow_up_at'] ?? null,
-            'next_follow_up_task' => $data['task'] ?? null,
-        ]);
+        // A note keeps the current follow-up; a date in the same request reschedules it.
+        $this->followUps->addNote($booking, $user, $data['body'], $data['next_follow_up_at'] ?? null, $data['task'] ?? null);
+        $note = $booking->notes()->reorder('id', 'desc')->where('user_id', $user->id)->where('body', $data['body'])->firstOrFail();
 
         $booking->load(['flat', 'notes.user:id,name']);
 
@@ -218,19 +313,51 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        BookingNote::query()->create([
-            'booking_id' => $booking->id,
-            'user_id' => $user->id,
-            'body' => 'Follow-up marked done.',
-            'next_follow_up_at' => null,
-            'task' => null,
+        $this->followUps->complete($booking, $user);
+
+        return $this->followUpResponse($booking);
+    }
+
+    public function scheduleFollowUp(Request $request, Booking $booking): JsonResponse
+    {
+        $user = $request->user();
+        $project = ProjectAccess::requireProject($request, $user);
+
+        if ($booking->project_id !== $project->id || ! $user->hasRole(Role::PS, Role::MC)) {
+            return response()->json(['message' => 'You do not have permission for this action.'], 403);
+        }
+        if (! $booking->isActive()) {
+            return response()->json(['message' => 'Cancelled bookings have no follow-ups.'], 422);
+        }
+
+        $data = $request->validate([
+            'next_follow_up_at' => ['required', 'date'],
+            'task' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $booking->update([
-            'next_follow_up_at' => null,
-            'next_follow_up_task' => null,
-        ]);
+        $this->followUps->schedule($booking, $user, $data['next_follow_up_at'], $data['task'] ?? null);
 
+        return $this->followUpResponse($booking);
+    }
+
+    public function clearFollowUp(Request $request, Booking $booking): JsonResponse
+    {
+        $user = $request->user();
+        $project = ProjectAccess::requireProject($request, $user);
+
+        if ($booking->project_id !== $project->id || ! $user->hasRole(Role::PS, Role::MC)) {
+            return response()->json(['message' => 'You do not have permission for this action.'], 403);
+        }
+
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:500']]);
+
+        $this->followUps->clear($booking, $user, $data['reason'] ?? null);
+
+        return $this->followUpResponse($booking);
+    }
+
+    private function followUpResponse(Booking $booking): JsonResponse
+    {
         $booking->load([
             'flat',
             'notes' => fn ($q) => $q->latest()->limit(1),
@@ -277,8 +404,19 @@ class BookingController extends Controller
             ->orderBy('wing')
             ->pluck('wing');
 
+        // Distinct flat types from Settings inventory (e.g. 1 BHK, 2 BHK) for enquiry forms.
+        $configurations = Flat::query()
+            ->where('project_id', $project->id)
+            ->whereNotNull('configuration')
+            ->where('configuration', '!=', '')
+            ->distinct()
+            ->orderBy('configuration')
+            ->pluck('configuration')
+            ->values();
+
         return response()->json([
             'wings' => $wings,
+            'configurations' => $configurations,
             'data' => $flats,
         ]);
     }
@@ -302,7 +440,7 @@ class BookingController extends Controller
                 Rule::exists('flats', 'id')->where(fn ($q) => $q->where('project_id', $project->id)->where('status', Flat::STATUS_AVAILABLE)),
             ],
             'customer_name' => ['required', 'string', 'max:120'],
-            'customer_mobile' => ['required', 'string', 'max:32'],
+            'customer_mobile' => Phone::required(),
             'agreement_value' => ['required', 'numeric', 'gt:0'],
             'parking' => ['nullable', 'string', 'max:64'],
             'booking_amount' => ['nullable', 'numeric', 'min:0'],
@@ -312,48 +450,7 @@ class BookingController extends Controller
             'next_follow_up_task' => ['nullable', 'string', 'max:255'],
         ]);
 
-        try {
-            $booking = DB::transaction(function () use ($data, $project, $user) {
-                /** @var Flat $flat */
-                $flat = Flat::query()->lockForUpdate()->findOrFail($data['flat_id']);
-                if ($flat->status !== Flat::STATUS_AVAILABLE) {
-                    abort(422, 'Flat is no longer available.');
-                }
-
-                $booking = Booking::query()->create([
-                    ...$data,
-                    'booking_amount' => $data['booking_amount'] ?? 0,
-                    'project_id' => $project->id,
-                    'stage' => Booking::STAGE_BOOKED,
-                    'approval_status' => Booking::APPROVAL_PENDING,
-                    'created_by' => $user->id,
-                    'next_follow_up_at' => $data['next_follow_up_at'] ?? null,
-                ]);
-
-                // Soft-hold until MC/KS approves
-                $flat->update(['status' => Flat::STATUS_RESERVED]);
-
-                if (! empty($data['enquiry_id'])) {
-                    Enquiry::query()->where('id', $data['enquiry_id'])->update([
-                        'status' => Enquiry::STATUS_BOOKED,
-                    ]);
-                }
-
-                if (! empty($data['next_follow_up_task']) || ! empty($data['next_follow_up_at'])) {
-                    BookingNote::query()->create([
-                        'booking_id' => $booking->id,
-                        'user_id' => $user->id,
-                        'body' => $data['next_follow_up_task'] ?? 'Booking created — awaiting approval.',
-                        'next_follow_up_at' => $data['next_follow_up_at'] ?? null,
-                        'task' => $data['next_follow_up_task'] ?? null,
-                    ]);
-                }
-
-                return $booking;
-            });
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
-            return response()->json(['message' => $e->getMessage()], $e->getStatusCode());
-        }
+        $booking = $this->lifecycle->create($data, $project, $user);
 
         $booking->load('flat');
 
@@ -377,6 +474,8 @@ class BookingController extends Controller
             'payments.approver:id,name',
             'refunds.mode:id,name',
             'refunds.creator:id,name',
+            'payments.overpaymentAuthorizer:id,name',
+            'stageChanges.user:id,name',
         ]);
 
         return response()->json(['data' => $this->serialize($booking, detailed: true)]);
@@ -391,23 +490,7 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($booking->approval_status !== Booking::APPROVAL_PENDING) {
-            return response()->json(['message' => 'Booking is not pending approval.'], 422);
-        }
-
-        DB::transaction(function () use ($booking, $user) {
-            $booking->update([
-                'approval_status' => Booking::APPROVAL_APPROVED,
-                'approved_by' => $user->id,
-                'approved_at' => now(),
-            ]);
-            $booking->flat?->update(['status' => Flat::STATUS_BOOKED]);
-            BookingNote::query()->create([
-                'booking_id' => $booking->id,
-                'user_id' => $user->id,
-                'body' => 'Booking approved.',
-            ]);
-        });
+        $this->lifecycle->approve($booking, $user);
 
         $booking->load('flat');
 
@@ -423,38 +506,14 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($booking->approval_status !== Booking::APPROVAL_PENDING) {
-            return response()->json(['message' => 'Booking is not pending approval.'], 422);
-        }
-
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
-        DB::transaction(function () use ($booking, $user, $data) {
-            $booking->update([
-                'approval_status' => Booking::APPROVAL_REJECTED,
-                'stage' => Booking::STAGE_CANCELLED,
-                'cancelled_at' => now(),
-                'cancel_reason' => $data['reason'],
-                'cancelled_by' => $user->id,
-            ]);
-            $booking->flat?->update(['status' => Flat::STATUS_AVAILABLE]);
-            if ($booking->enquiry_id) {
-                Enquiry::query()->where('id', $booking->enquiry_id)->update([
-                    'status' => Enquiry::STATUS_IN_TALKS,
-                ]);
-            }
-            BookingNote::query()->create([
-                'booking_id' => $booking->id,
-                'user_id' => $user->id,
-                'body' => 'Booking rejected: '.$data['reason'],
-            ]);
-        });
-
+        $result = $this->lifecycle->reject($booking, $user, $data['reason']);
         $booking->load('flat');
 
-        return response()->json(['data' => $this->serialize($booking)]);
+        return response()->json(['data' => $this->serialize($booking), 'enquiry_reopened' => $result['enquiry_reopened']]);
     }
 
     public function cancel(Request $request, Booking $booking): JsonResponse
@@ -466,34 +525,22 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($booking->stage === Booking::STAGE_CANCELLED) {
-            return response()->json(['message' => 'Booking is already cancelled.'], 422);
-        }
-
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:2000'],
+            'enquiry_follow_up_at' => ['nullable', 'date'],
+            'enquiry_follow_up_task' => ['nullable', 'string', 'max:255'],
         ]);
 
-        DB::transaction(function () use ($booking, $user, $data) {
-            $booking->update([
-                'stage' => Booking::STAGE_CANCELLED,
-                'cancelled_at' => now(),
-                'cancel_reason' => $data['reason'],
-                'cancelled_by' => $user->id,
-                'next_follow_up_at' => null,
-                'next_follow_up_task' => null,
-            ]);
-            $booking->flat?->update(['status' => Flat::STATUS_AVAILABLE]);
-            BookingNote::query()->create([
-                'booking_id' => $booking->id,
-                'user_id' => $user->id,
-                'body' => 'Booking cancelled: '.$data['reason'],
-            ]);
-        });
-
+        $result = $this->lifecycle->cancel(
+            $booking,
+            $user,
+            $data['reason'],
+            $data['enquiry_follow_up_at'] ?? null,
+            $data['enquiry_follow_up_task'] ?? null,
+        );
         $booking->load('flat');
 
-        return response()->json(['data' => $this->serialize($booking)]);
+        return response()->json(['data' => $this->serialize($booking), 'enquiry_reopened' => $result['enquiry_reopened']]);
     }
 
     public function addPayment(Request $request, Booking $booking): JsonResponse
@@ -503,14 +550,6 @@ class BookingController extends Controller
 
         if ($booking->project_id !== $project->id || ! $user->hasRole(Role::PS, Role::MC, Role::KS)) {
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
-        }
-
-        if ($booking->stage === Booking::STAGE_CANCELLED) {
-            return response()->json(['message' => 'Cannot add payment to a cancelled booking.'], 422);
-        }
-
-        if ($booking->approval_status !== Booking::APPROVAL_APPROVED) {
-            return response()->json(['message' => 'Approve the booking before recording payments.'], 422);
         }
 
         $data = $request->validate([
@@ -524,12 +563,7 @@ class BookingController extends Controller
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $payment = BookingPayment::query()->create([
-            ...$data,
-            'booking_id' => $booking->id,
-            'approval_status' => BookingPayment::STATUS_PENDING,
-            'created_by' => $user->id,
-        ]);
+        $payment = $this->ledger->recordPayment($booking, $user, $data);
 
         $payment->load(['mode:id,name', 'creator:id,name']);
 
@@ -546,20 +580,20 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($payment->approval_status !== BookingPayment::STATUS_PENDING) {
-            return response()->json(['message' => 'Payment is not pending.'], 422);
-        }
-
-        $payment->update([
-            'approval_status' => BookingPayment::STATUS_APPROVED,
-            'approved_by' => $user->id,
-            'approved_at' => now(),
+        $data = $request->validate([
+            'authorize_overpayment' => ['sometimes', 'boolean'],
+            'overpayment_reason' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        // Keep legacy scalar in sync for older UI
-        $booking->update(['booking_amount' => $booking->approvedAmount()]);
+        $this->ledger->approvePayment(
+            $booking,
+            $payment,
+            $user,
+            (bool) ($data['authorize_overpayment'] ?? false),
+            $data['overpayment_reason'] ?? null,
+        );
 
-        return response()->json(['data' => $this->serializePayment($payment->fresh()->load(['mode:id,name', 'creator:id,name', 'approver:id,name']))]);
+        return response()->json(['data' => $this->serializePayment($payment->load(['mode:id,name', 'creator:id,name', 'approver:id,name', 'overpaymentAuthorizer:id,name']))]);
     }
 
     public function rejectPayment(Request $request, Booking $booking, BookingPayment $payment): JsonResponse
@@ -576,18 +610,9 @@ class BookingController extends Controller
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
-        if ($payment->approval_status !== BookingPayment::STATUS_PENDING) {
-            return response()->json(['message' => 'Payment is not pending.'], 422);
-        }
+        $this->ledger->rejectPayment($booking, $payment, $user, $data['reason']);
 
-        $payment->update([
-            'approval_status' => BookingPayment::STATUS_REJECTED,
-            'approved_by' => $user->id,
-            'approved_at' => now(),
-            'rejection_reason' => $data['reason'],
-        ]);
-
-        return response()->json(['data' => $this->serializePayment($payment->fresh()->load(['mode:id,name', 'creator:id,name', 'approver:id,name']))]);
+        return response()->json(['data' => $this->serializePayment($payment->load(['mode:id,name', 'creator:id,name', 'approver:id,name']))]);
     }
 
     public function addRefund(Request $request, Booking $booking): JsonResponse
@@ -599,10 +624,6 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($booking->stage !== Booking::STAGE_CANCELLED) {
-            return response()->json(['message' => 'Cancel the booking before creating a refund.'], 422);
-        }
-
         $data = $request->validate([
             'amount' => ['required', 'numeric', 'gt:0'],
             'payment_mode_id' => [
@@ -612,21 +633,7 @@ class BookingController extends Controller
             'comments' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $refundable = $booking->refundableAmount();
-        if ((float) $data['amount'] > $refundable + 0.001) {
-            return response()->json([
-                'message' => "Refund exceeds refundable balance ({$refundable}).",
-            ], 422);
-        }
-
-        $refund = BookingRefund::query()->create([
-            'booking_id' => $booking->id,
-            'payment_mode_id' => $data['payment_mode_id'] ?? null,
-            'amount' => $data['amount'],
-            'comments' => $data['comments'] ?? null,
-            'status' => BookingRefund::STATUS_PENDING,
-            'created_by' => $user->id,
-        ]);
+        $refund = $this->ledger->requestRefund($booking, $user, $data);
 
         return response()->json(['data' => $this->serializeRefund($refund->load(['mode:id,name', 'creator:id,name']))], 201);
     }
@@ -641,10 +648,6 @@ class BookingController extends Controller
             return response()->json(['message' => 'You do not have permission for this action.'], 403);
         }
 
-        if ($refund->status !== BookingRefund::STATUS_PENDING) {
-            return response()->json(['message' => 'Refund is not pending.'], 422);
-        }
-
         // Approving a refund means ready to pay — mark paid with optional settlement details
         $data = $request->validate([
             'paid_on' => ['nullable', 'date'],
@@ -655,16 +658,9 @@ class BookingController extends Controller
             ],
         ]);
 
-        $refund->update([
-            'status' => BookingRefund::STATUS_PAID,
-            'reviewed_by' => $user->id,
-            'reviewed_at' => now(),
-            'paid_on' => $data['paid_on'] ?? now()->toDateString(),
-            'reference' => $data['reference'] ?? $refund->reference,
-            'payment_mode_id' => $data['payment_mode_id'] ?? $refund->payment_mode_id,
-        ]);
+        $this->ledger->payRefund($booking, $refund, $user, $data);
 
-        return response()->json(['data' => $this->serializeRefund($refund->fresh()->load(['mode:id,name', 'creator:id,name', 'reviewer:id,name']))]);
+        return response()->json(['data' => $this->serializeRefund($refund->load(['mode:id,name', 'creator:id,name', 'reviewer:id,name']))]);
     }
 
     public function rejectRefund(Request $request, Booking $booking, BookingRefund $refund): JsonResponse
@@ -681,18 +677,9 @@ class BookingController extends Controller
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
-        if ($refund->status !== BookingRefund::STATUS_PENDING) {
-            return response()->json(['message' => 'Refund is not pending.'], 422);
-        }
+        $this->ledger->rejectRefund($booking, $refund, $user, $data['reason']);
 
-        $refund->update([
-            'status' => BookingRefund::STATUS_REJECTED,
-            'reviewed_by' => $user->id,
-            'reviewed_at' => now(),
-            'rejection_reason' => $data['reason'],
-        ]);
-
-        return response()->json(['data' => $this->serializeRefund($refund->fresh()->load(['mode:id,name', 'creator:id,name', 'reviewer:id,name']))]);
+        return response()->json(['data' => $this->serializeRefund($refund->load(['mode:id,name', 'creator:id,name', 'reviewer:id,name']))]);
     }
 
     public function paymentModes(Request $request): JsonResponse
@@ -729,10 +716,15 @@ class BookingController extends Controller
             'paid_by' => $booking->paid_by,
             'booking_date' => $booking->booking_date?->toDateString(),
             'stage' => $booking->stage,
+            'next_stage' => $booking->approval_status === Booking::APPROVAL_APPROVED ? $booking->nextStage() : null,
+            'agreement_registration_no' => $booking->agreement_registration_no,
+            'agreement_registered_on' => $booking->agreement_registered_on?->toDateString(),
+            'possession_on' => $booking->possession_on?->toDateString(),
             'approval_status' => $booking->approval_status,
             'payment_status' => $booking->paymentStatus(),
             'received_approved' => $received,
             'refundable' => $booking->refundableAmount(),
+            'available_to_refund' => $booking->availableToRefund(),
             'cancel_reason' => $booking->cancel_reason,
             'cancelled_at' => $booking->cancelled_at?->toIso8601String(),
             'next_follow_up_at' => $booking->next_follow_up_at?->toIso8601String(),
@@ -781,6 +773,19 @@ class BookingController extends Controller
             $payload['refunds'] = $booking->refunds->map(fn (BookingRefund $r) => $this->serializeRefund($r))->values();
         }
 
+        if ($detailed && $booking->relationLoaded('stageChanges')) {
+            $payload['stage_history'] = $booking->stageChanges->map(fn (BookingStageChange $c) => [
+                'id' => $c->id,
+                'from_stage' => $c->from_stage,
+                'to_stage' => $c->to_stage,
+                'is_override' => $c->is_override,
+                'reason' => $c->reason,
+                'user' => $c->user?->name,
+                'user_id' => $c->user_id,
+                'created_at' => $c->created_at?->toIso8601String(),
+            ])->values();
+        }
+
         return $payload;
     }
 
@@ -800,6 +805,8 @@ class BookingController extends Controller
             'created_by' => $p->creator?->name,
             'approved_by' => $p->approver?->name,
             'approved_at' => $p->approved_at?->toIso8601String(),
+            'overpayment_reason' => $p->overpayment_reason,
+            'overpayment_authorized_by' => $p->overpayment_authorized_by ? $p->overpaymentAuthorizer?->name : null,
             'created_at' => $p->created_at?->toIso8601String(),
         ];
     }
