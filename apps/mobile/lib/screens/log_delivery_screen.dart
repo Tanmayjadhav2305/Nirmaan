@@ -58,15 +58,22 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
   final List<XFile> _challanPhotos = [];
   int _step = 0; // 0 form, 1 photos, 2 success
 
-  /// Lines already saved on the server. A retry after a partial failure only sends the rest.
-  final Map<_MaterialLine, Map<String, dynamic>> _savedByLine = {};
+  /// Set after a successful save so a retry does not create a second delivery.
+  Map<String, dynamic>? _saved;
 
   List<Map<String, dynamic>> get _projects => widget.auth.user?.projects ?? const [];
 
   String get _projectName {
     for (final p in _projects) {
       if (_asInt(p['id']) == _projectId) {
-        return '${p['name'] ?? 'Project'}';
+        final name = '${p['name'] ?? 'Project'}';
+        final building = '${p['building_number'] ?? ''}'.trim();
+        final address = '${p['address'] ?? ''}'.trim();
+        final meta = [
+          if (building.isNotEmpty) 'Bldg $building',
+          if (address.isNotEmpty) address,
+        ].join(' · ');
+        return meta.isEmpty ? name : '$name · $meta';
       }
     }
     return 'No project';
@@ -235,25 +242,27 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
       _error = null;
     });
     try {
-      for (final line in _lines) {
-        if (_savedByLine.containsKey(line)) continue;
-        final data = await _api.create(
+      if (_saved == null) {
+        final fields = <String, String>{
+          'supplier_id': '$_supplierId',
+          if (_vehicle.text.trim().isNotEmpty) 'vehicle_no': _vehicle.text.trim(),
+          if (_challan.text.trim().isNotEmpty) 'challan_no': _challan.text.trim(),
+          if (_remarks.text.trim().isNotEmpty) 'remarks': _remarks.text.trim(),
+          if (_unloadId != null) 'unload_location_id': '$_unloadId',
+          'gps_inside_boundary': '1',
+        };
+        for (var i = 0; i < _lines.length; i++) {
+          final line = _lines[i];
+          fields['lines[$i][material_id]'] = '${line.materialId}';
+          fields['lines[$i][quantity]'] = line.qty.text.trim();
+          fields['lines[$i][unit]'] = line.unit;
+        }
+        _saved = await _api.create(
           token: widget.auth.token!,
-          fields: {
-            'supplier_id': '$_supplierId',
-            'material_id': '${line.materialId}',
-            'quantity': line.qty.text.trim(),
-            'unit': line.unit,
-            if (_vehicle.text.trim().isNotEmpty) 'vehicle_no': _vehicle.text.trim(),
-            if (_challan.text.trim().isNotEmpty) 'challan_no': _challan.text.trim(),
-            if (_remarks.text.trim().isNotEmpty) 'remarks': _remarks.text.trim(),
-            if (_unloadId != null) 'unload_location_id': '$_unloadId',
-            'gps_inside_boundary': '1',
-          },
+          fields: fields,
           materialPhotos: _materialPhotos,
           challanPhotos: _challanPhotos,
         );
-        _savedByLine[line] = data;
       }
       if (!mounted) return;
       setState(() {
@@ -262,12 +271,8 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      final message = e is ApiException ? e.message : 'Upload failed. Try again.';
-      final saved = _savedByLine.length;
       setState(() {
-        _error = saved > 0
-            ? 'Saved $saved of ${_lines.length} materials. $message Tap submit to send the rest.'
-            : message;
+        _error = e is ApiException ? e.message : 'Upload failed. Try again.';
         _submitting = false;
       });
     }
@@ -298,14 +303,14 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
       Navigator.pop(context, true);
       return;
     }
-    if (_step == 1 && _savedByLine.isEmpty) {
+    if (_step == 1 && _saved == null) {
       setState(() {
         _step = 0;
         _error = null;
       });
       return;
     }
-    if (_savedByLine.isNotEmpty) {
+    if (_saved != null) {
       // Something is already on the server; leaving must refresh the home lists.
       Navigator.pop(context, true);
       return;
@@ -339,10 +344,7 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
       );
     } else if (_step == 2) {
       body = _SuccessView(
-        results: [
-          for (final line in _lines)
-            if (_savedByLine[line] != null) _savedByLine[line]!,
-        ],
+        result: _saved!,
         projectName: _projectName,
       );
     } else if (_step == 1) {
@@ -405,7 +407,7 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
     } else if (_step == 1) {
       action = Row(
         children: [
-          if (_savedByLine.isEmpty) ...[
+          if (_saved == null) ...[
             Expanded(
               child: OutlinedButton(onPressed: _submitting ? null : _onBack, child: const Text('Back')),
             ),
@@ -414,7 +416,7 @@ class _LogDeliveryScreenState extends State<LogDeliveryScreen> {
           Expanded(
             flex: 2,
             child: LoadingButton(
-              label: _lines.length > 1 ? 'Submit ${_lines.length} materials' : 'Submit delivery',
+              label: 'Submit delivery',
               loading: _submitting,
               onPressed: _submit,
             ),
@@ -847,14 +849,17 @@ class _PhotoGroup extends StatelessWidget {
 }
 
 class _SuccessView extends StatelessWidget {
-  const _SuccessView({required this.results, required this.projectName});
+  const _SuccessView({required this.result, required this.projectName});
 
-  final List<Map<String, dynamic>> results;
+  final Map<String, dynamic> result;
   final String projectName;
 
   @override
   Widget build(BuildContext context) {
-    final first = Map<String, dynamic>.from(results.first['data'] as Map);
+    final data = Map<String, dynamic>.from(result['data'] as Map);
+    final lines = (data['lines'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
       children: [
@@ -868,7 +873,7 @@ class _SuccessView extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         Text(
-          results.length == 1 ? '${first['number']} saved' : '${results.length} materials logged',
+          '${data['number']} saved',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineSmall,
         ),
@@ -882,17 +887,23 @@ class _SuccessView extends StatelessWidget {
         _SectionCard(
           child: Column(
             children: [
-              _Info('Supplier', '${first['supplier']?['name'] ?? '—'}'),
-              _Info('Vehicle', '${first['vehicle_no'] ?? '—'}'),
-              _Info('Challan', '${first['challan_no'] ?? '—'}'),
+              _Info('Supplier', '${data['supplier']?['name'] ?? '—'}'),
+              _Info('Vehicle', '${data['vehicle_no'] ?? '—'}'),
+              _Info('Challan', '${data['challan_no'] ?? '—'}'),
               const Divider(height: 20),
-              ...results.map((raw) {
-                final data = Map<String, dynamic>.from(raw['data'] as Map);
-                return _Info(
-                  '${data['number']}',
-                  '${data['material']?['name'] ?? ''} · ${data['quantity']} ${data['unit']}',
-                );
-              }),
+              if (lines.isEmpty)
+                _Info(
+                  '${data['material']?['name'] ?? 'Material'}',
+                  '${data['quantity']} ${data['unit']}',
+                )
+              else
+                ...lines.map((line) {
+                  final material = line['material'] as Map?;
+                  return _Info(
+                    '${material?['name'] ?? 'Material'}',
+                    '${line['quantity']} ${line['unit']}',
+                  );
+                }),
             ],
           ),
         ),

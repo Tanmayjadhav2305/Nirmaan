@@ -13,9 +13,23 @@ class Project extends Model
     protected $fillable = [
         'name',
         'code',
+        'building_number',
+        'address',
         'geofence',
         'is_active',
     ];
+
+    /** Site identity used by login, dashboard, and settings. */
+    public function toSiteArray(): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'code' => $this->code,
+            'building_number' => $this->building_number,
+            'address' => $this->address,
+        ];
+    }
 
     protected function casts(): array
     {

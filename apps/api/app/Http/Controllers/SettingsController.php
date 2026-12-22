@@ -31,30 +31,41 @@ class SettingsController extends Controller
     public function overview(Request $request): JsonResponse
     {
         $user = $request->user();
-        $project = ProjectAccess::requireProject($request, $user);
         $this->assertOwnerOrAccounts($user);
+        $project = ProjectAccess::projectOrNull($request, $user);
 
         $payload = [
-            'project' => [
-                'id' => $project->id,
-                'name' => $project->name,
-                'code' => $project->code,
+            'project' => $project ? [
+                ...$project->toSiteArray(),
                 'geofence' => $project->geofence,
                 'is_active' => $project->is_active,
-            ],
+            ] : null,
             'counts' => [
                 'users' => User::query()->count(),
                 'suppliers' => Supplier::query()->count(),
                 'materials' => Material::query()->count(),
-                'material_plans' => ProjectMaterialPlan::query()->where('project_id', $project->id)->count(),
-                'unload_locations' => UnloadLocation::query()->where('project_id', $project->id)->count(),
-                'flats' => Flat::query()->where('project_id', $project->id)->count(),
-                'labour' => LabourContractor::query()->where('project_id', $project->id)->count(),
+                'material_plans' => $project
+                    ? ProjectMaterialPlan::query()->where('project_id', $project->id)->count()
+                    : 0,
+                'unload_locations' => $project
+                    ? UnloadLocation::query()->where('project_id', $project->id)->count()
+                    : 0,
+                'flats' => $project ? Flat::query()->where('project_id', $project->id)->count() : 0,
+                'labour' => $project
+                    ? LabourContractor::query()->where('project_id', $project->id)->count()
+                    : 0,
                 'complaint_types' => ComplaintType::query()
-                    ->where(fn ($q) => $q->whereNull('project_id')->orWhere('project_id', $project->id))
+                    ->where(fn ($q) => $q->whereNull('project_id')->when(
+                        $project,
+                        fn ($inner) => $inner->orWhere('project_id', $project->id),
+                    ))
                     ->count(),
-                'payment_modes' => PaymentMode::query()->where('project_id', $project->id)->count(),
-                'expense_categories' => ExpenseCategory::query()->where('project_id', $project->id)->count(),
+                'payment_modes' => $project
+                    ? PaymentMode::query()->where('project_id', $project->id)->count()
+                    : 0,
+                'expense_categories' => $project
+                    ? ExpenseCategory::query()->where('project_id', $project->id)->count()
+                    : 0,
             ],
             'roles' => Role::query()->orderBy('id')->get(['id', 'code', 'name']),
         ];
@@ -75,7 +86,15 @@ class SettingsController extends Controller
 
         $rows = $user->projects()
             ->orderBy('name')
-            ->get(['projects.id', 'projects.name', 'projects.code', 'projects.is_active', 'projects.geofence']);
+            ->get([
+                'projects.id',
+                'projects.name',
+                'projects.code',
+                'projects.building_number',
+                'projects.address',
+                'projects.is_active',
+                'projects.geofence',
+            ]);
 
         return response()->json(['data' => $rows]);
     }
@@ -89,6 +108,8 @@ class SettingsController extends Controller
 
         $data = $request->validate([
             'name' => ['sometimes', 'string', 'max:120'],
+            'building_number' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'address' => ['sometimes', 'nullable', 'string', 'max:255'],
             'is_active' => ['sometimes', 'boolean'],
             'geofence' => ['nullable', 'array'],
             'geofence.center_lat' => ['nullable', 'numeric'],
@@ -111,6 +132,8 @@ class SettingsController extends Controller
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'code' => ['required', 'string', 'max:64', 'unique:projects,code', 'regex:/^[a-z0-9-]+$/'],
+            'building_number' => ['required', 'string', 'max:64'],
+            'address' => ['required', 'string', 'max:255'],
             'geofence' => ['nullable', 'array'],
         ]);
 
@@ -135,7 +158,7 @@ class SettingsController extends Controller
         $this->assertOwner($request->user());
 
         $users = User::query()
-            ->with(['role:id,code,name', 'projects:id,name,code'])
+            ->with(['role:id,code,name', 'projects:id,name,code,building_number,address'])
             ->orderBy('name')
             ->get()
             ->map(fn (User $u) => $this->serializeUser($u));
@@ -870,11 +893,7 @@ class SettingsController extends Controller
                 'code' => $user->role->code,
                 'name' => $user->role->name,
             ] : null,
-            'projects' => $user->projects->map(fn (Project $p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'code' => $p->code,
-            ])->values(),
+            'projects' => $user->projects->map(fn (Project $p) => $p->toSiteArray())->values(),
         ];
     }
 }

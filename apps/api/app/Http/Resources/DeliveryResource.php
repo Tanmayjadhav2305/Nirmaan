@@ -27,10 +27,22 @@ class DeliveryResource extends JsonResource
                 'id' => $this->supplier->id,
                 'name' => $this->supplier->name,
             ]),
-            'material' => $this->whenLoaded('material', fn () => [
+            'material' => $this->whenLoaded('material', fn () => $this->material ? [
                 'id' => $this->material->id,
                 'name' => $this->material->name,
-            ]),
+            ] : null),
+            'lines' => $this->whenLoaded('lines', fn () => $this->lines->map(fn ($line) => [
+                'id' => $line->id,
+                'material_id' => $line->material_id,
+                'material' => $line->material ? ['id' => $line->material->id, 'name' => $line->material->name] : null,
+                'quantity' => (float) $line->quantity,
+                'unit' => $line->unit,
+                'status' => $line->status,
+                'rate' => $line->rate !== null ? (float) $line->rate : null,
+                'amount' => $line->amount !== null ? (float) $line->amount : null,
+                'suggested_rate' => isset($line->suggested_rate) ? (float) $line->suggested_rate : null,
+                'billed_at' => $line->billed_at?->toIso8601String(),
+            ])->values()),
             'unload_location' => $this->whenLoaded('unloadLocation', fn () => $this->unloadLocation ? [
                 'id' => $this->unloadLocation->id,
                 'name' => $this->unloadLocation->name,

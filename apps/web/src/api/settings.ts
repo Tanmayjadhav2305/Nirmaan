@@ -5,13 +5,15 @@ export type SettingsOverview = {
     id: number;
     name: string;
     code: string;
+    building_number: string | null;
+    address: string | null;
     geofence: {
       center_lat?: number;
       center_lng?: number;
       radius_m?: number;
     } | null;
     is_active: boolean;
-  };
+  } | null;
   counts: Record<string, number>;
   roles: Array<{ id: number; code: string; name: string }>;
 };
@@ -26,14 +28,16 @@ export function fetchProjects(token: string) {
       id: number;
       name: string;
       code: string;
+      building_number: string | null;
+      address: string | null;
       is_active: boolean;
-      geofence: SettingsOverview["project"]["geofence"];
+      geofence: NonNullable<SettingsOverview["project"]>["geofence"];
     }>;
   }>("/settings/projects", { token });
 }
 
 export function createProject(token: string, body: Record<string, unknown>) {
-  return apiRequest<{ data: SettingsOverview["project"] }>("/settings/projects", {
+  return apiRequest<{ data: NonNullable<SettingsOverview["project"]> }>("/settings/projects", {
     method: "POST",
     token,
     body: JSON.stringify(body),
@@ -45,7 +49,7 @@ export function updateProject(
   id: number,
   body: Record<string, unknown>,
 ) {
-  return apiRequest<{ data: SettingsOverview["project"] }>(
+  return apiRequest<{ data: NonNullable<SettingsOverview["project"]> }>(
     `/settings/projects/${id}`,
     { method: "PATCH", token, body: JSON.stringify(body) },
   );

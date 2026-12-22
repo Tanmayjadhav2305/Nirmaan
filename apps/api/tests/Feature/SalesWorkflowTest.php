@@ -540,6 +540,30 @@ class SalesWorkflowTest extends TestCase
         $this->postJson($url, [], $this->as($this->accounts))->assertStatus(422)->assertJsonPath('message', 'Payment is not pending.');
     }
 
+    public function test_booking_queues_list_pending_work_for_accounts(): void
+    {
+        $waiting = $this->book(approve: false, extra: ['customer_name' => 'Waiting Buyer']);
+        $open = $this->book(extra: ['customer_name' => 'Open Buyer']);
+        $this->pay($open['id'], 50000);
+
+        $this->getJson('/api/bookings?queue=booking', $this->as($this->accounts))
+            ->assertOk()
+            ->assertJsonPath('summary.pending_bookings', 1)
+            ->assertJsonPath('summary.pending_payments', 1)
+            ->assertJsonPath('data.0.id', $waiting['id']);
+
+        $this->getJson('/api/bookings?queue=payment', $this->as($this->accounts))
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $open['id']);
+
+        $this->getJson('/api/bookings?queue=any', $this->as($this->accounts))
+            ->assertOk()
+            ->assertJsonPath('meta.total', 2);
+
+        $this->getJson('/api/bookings?queue=unknown', $this->as($this->accounts))
+            ->assertStatus(422);
+    }
+
     public function test_decided_payments_cannot_be_silently_modified(): void
     {
         $booking = $this->book();

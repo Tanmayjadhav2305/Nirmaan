@@ -17,6 +17,27 @@ class Delivery extends Model
 
     public const STATUS_BILLED = 'billed';
 
+    protected static function booted(): void
+    {
+        // Tests and older helpers still create a one-material delivery. Always keep a
+        // matching line so received quantities and billing read from the same place.
+        static::created(function (Delivery $delivery) {
+            if (! $delivery->material_id || $delivery->lines()->exists()) {
+                return;
+            }
+
+            $billed = $delivery->status === self::STATUS_BILLED;
+            $delivery->lines()->create([
+                'material_id' => $delivery->material_id,
+                'quantity' => $delivery->quantity,
+                'unit' => $delivery->unit,
+                'status' => $billed ? DeliveryLine::STATUS_BILLED : DeliveryLine::STATUS_NOT_BILLED,
+                'billed_via' => $billed ? DeliveryLine::VIA_BILL : null,
+                'billed_at' => $billed ? now() : null,
+            ]);
+        });
+    }
+
     protected $fillable = [
         'project_id',
         'number',
@@ -71,6 +92,17 @@ class Delivery extends Model
     public function material(): BelongsTo
     {
         return $this->belongsTo(Material::class);
+    }
+
+    public function lines(): HasMany
+    {
+        return $this->hasMany(DeliveryLine::class)->orderBy('id');
+    }
+
+    public function refreshBillingStatus(): void
+    {
+        $open = $this->lines()->where('status', DeliveryLine::STATUS_NOT_BILLED)->exists();
+        $this->update(['status' => $open ? self::STATUS_NOT_BILLED : self::STATUS_BILLED]);
     }
 
     public function unloadLocation(): BelongsTo

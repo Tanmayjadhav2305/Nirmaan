@@ -1,7 +1,13 @@
 import { apiRequest } from "./client";
 
 export type DashboardPayload = {
-  project: { id: number; name: string; code: string };
+  project: {
+    id: number;
+    name: string;
+    code: string;
+    building_number?: string | null;
+    address?: string | null;
+  };
   date: string;
   /** A section is null when the signed-in role has no screen for it. */
   kpis: {

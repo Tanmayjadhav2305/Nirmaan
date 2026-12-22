@@ -95,7 +95,7 @@ class AuthController extends Controller
 
     public function me(Request $request): JsonResponse
     {
-        $request->user()->loadMissing(['role', 'projects']);
+        $request->user()->load(['role', 'projects']);
 
         return response()->json([
             'user' => new UserResource($request->user()),

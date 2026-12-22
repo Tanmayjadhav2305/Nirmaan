@@ -7,6 +7,7 @@ use App\Models\BookingPayment;
 use App\Models\BookingRefund;
 use App\Models\Complaint;
 use App\Models\Delivery;
+use App\Models\DeliveryLine;
 use App\Models\Enquiry;
 use App\Models\ProjectExpense;
 use App\Models\ProjectMaterialPlan;
@@ -52,11 +53,18 @@ class DashboardController extends Controller
             ->selectRaw('COUNT(*) as c, COALESCE(SUM(amount), 0) as total, MIN(submitted_at) as oldest')
             ->first();
 
-        $supplierTotal = round((float) $bills->total, 2);
+        $ticked = DeliveryLine::query()
+            ->where('status', DeliveryLine::STATUS_BILLED)
+            ->where('billed_via', DeliveryLine::VIA_TICK)
+            ->whereHas('delivery', fn ($d) => $d->where('project_id', $projectId))
+            ->selectRaw('COUNT(DISTINCT delivery_id) as c, COALESCE(SUM(amount), 0) as total')
+            ->first();
+
+        $supplierTotal = round((float) $bills->total + (float) $ticked->total, 2);
         $additionalTotal = round((float) $approved->total, 2);
 
         return [
-            'supplier_bills' => ['count' => (int) $bills->c, 'amount' => $supplierTotal],
+            'supplier_bills' => ['count' => (int) $bills->c + (int) $ticked->c, 'amount' => $supplierTotal],
             'additional' => [
                 'count' => (int) $approved->c,
                 'amount' => $additionalTotal,
@@ -117,11 +125,7 @@ class DashboardController extends Controller
         }
 
         return response()->json([
-            'project' => [
-                'id' => $project->id,
-                'name' => $project->name,
-                'code' => $project->code,
-            ],
+            'project' => $project->toSiteArray(),
             'date' => now()->toDateString(),
             'kpis' => $kpis,
             'materials' => $materials,
@@ -147,6 +151,14 @@ class DashboardController extends Controller
             ->where('approved_at', '>=', $monthStart)
             ->get(['id', 'approved_amount', 'billed_amount']);
 
+        $tickedMonth = DeliveryLine::query()
+            ->where('status', DeliveryLine::STATUS_BILLED)
+            ->where('billed_via', DeliveryLine::VIA_TICK)
+            ->where('billed_at', '>=', $monthStart)
+            ->whereHas('delivery', fn ($d) => $d->where('project_id', $projectId))
+            ->selectRaw('COUNT(DISTINCT delivery_id) as c, COALESCE(SUM(amount), 0) as total')
+            ->first();
+
         return [
             'bills_waiting' => [
                 'count' => $waitingBills->count(),
@@ -156,8 +168,12 @@ class DashboardController extends Controller
                     : (int) $waitingBills->min('created_at')->diffInDays(now()),
             ],
             'approved_mtd' => [
-                'amount' => round((float) $approvedBills->sum(fn (SupplierBill $b) => (float) ($b->approved_amount ?? $b->billed_amount)), 2),
-                'count' => $approvedBills->count(),
+                'amount' => round(
+                    (float) $approvedBills->sum(fn (SupplierBill $b) => (float) ($b->approved_amount ?? $b->billed_amount))
+                    + (float) $tickedMonth->total,
+                    2
+                ),
+                'count' => $approvedBills->count() + (int) $tickedMonth->c,
             ],
             'not_billed_deliveries' => Delivery::query()
                 ->where('project_id', $projectId)
@@ -237,8 +253,8 @@ class DashboardController extends Controller
     /** Material received vs planned. */
     private function materialProgress(int $projectId): array
     {
-        $received = Delivery::query()
-            ->where('project_id', $projectId)
+        $received = DeliveryLine::query()
+            ->whereHas('delivery', fn ($d) => $d->where('project_id', $projectId))
             ->selectRaw('material_id, COALESCE(SUM(quantity), 0) as received')
             ->groupBy('material_id')
             ->pluck('received', 'material_id');
@@ -262,17 +278,21 @@ class DashboardController extends Controller
     private function deliveryAndBillFeed(int $projectId, Carbon $todayStart, $feed): void
     {
         Delivery::query()
-            ->with(['material:id,name', 'logger:id,name'])
+            ->with(['material:id,name', 'lines.material:id,name', 'logger:id,name'])
             ->where('project_id', $projectId)
             ->where('received_at', '>=', $todayStart)
             ->orderByDesc('received_at')
             ->limit(8)
             ->get()
             ->each(function (Delivery $d) use ($feed) {
+                $names = $d->lines->map(fn ($line) => $line->material?->name)->filter()->values();
+                $title = $names->isEmpty()
+                    ? ($d->material?->name ?? 'Material').' received'
+                    : $names->implode(', ').' received';
                 $feed->push([
                     'at' => $d->received_at?->toIso8601String(),
                     'tag' => 'delivery',
-                    'title' => ($d->material?->name ?? 'Material').' received',
+                    'title' => $title,
                     'detail' => trim(($d->logger?->name ?? '').' · '.$d->number.' · GPS '.($d->gps_inside_boundary === false ? 'outside' : 'ok')),
                 ]);
             });

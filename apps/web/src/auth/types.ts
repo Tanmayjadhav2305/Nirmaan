@@ -4,6 +4,8 @@ export type Project = {
   id: number;
   name: string;
   code: string;
+  building_number?: string | null;
+  address?: string | null;
 };
 
 export type AuthUser = {

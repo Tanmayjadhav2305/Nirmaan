@@ -13,6 +13,9 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        // Empty when the app is served from a /api subdirectory (cPanel public_html/api),
+        // because PHP pathInfo is already stripped to /login, /me, etc.
+        apiPrefix: env('API_ROUTE_PREFIX', 'api'),
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();

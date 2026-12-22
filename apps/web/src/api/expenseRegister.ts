@@ -2,7 +2,7 @@ import { apiRequest, downloadFile } from "./client";
 import { toQuery, type PageMeta } from "./paging";
 
 export type RegisterRow = {
-  kind: "bill" | "expense";
+  kind: "bill" | "expense" | "delivery";
   id: number;
   project: { id: number };
   date: string;
@@ -19,7 +19,8 @@ export type RegisterRow = {
   verified_by: string | null;
   verified_at: string | null;
   receipts: string[];
-  history_module: "supplier_bill" | "project_expense";
+  history_module: "supplier_bill" | "project_expense" | "delivery";
+  delivery_id?: number | null;
 };
 
 export type RegisterFilters = {

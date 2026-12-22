@@ -20,6 +20,7 @@ export type Enquiry = {
   next_follow_up_at?: string | null;
   next_follow_up_task?: string | null;
   follow_up_badge?: string;
+  booking_id?: number | null;
   type?: "enquiry";
   activities?: Array<{
     id: number;
@@ -39,6 +40,10 @@ export const ENQUIRY_STATUSES = [
   { key: "lost", label: "Lost" },
   { key: "booked", label: "Booked" },
 ] as const;
+
+export function enquiryStatusLabel(key: string | null | undefined) {
+  return ENQUIRY_STATUSES.find((s) => s.key === key)?.label ?? key ?? "—";
+}
 
 export type Flat = {
   id: number;
@@ -269,13 +274,20 @@ export type BookingFilters = {
   q?: string;
   stage?: string;
   wing?: string;
+  queue?: string;
   page?: number;
   per_page?: number;
 };
 
 export function fetchBookings(token: string, filters: BookingFilters = {}) {
   return apiRequest<{
-    summary: { booked: number; total: number };
+    summary: {
+      booked: number;
+      total: number;
+      pending_bookings?: number;
+      pending_payments?: number;
+      pending_refunds?: number;
+    };
     data: Booking[];
     meta: PageMeta;
     kanban: Record<string, Booking[]>;

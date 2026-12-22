@@ -49,4 +49,20 @@ class AgreedRate extends Model
     {
         return $this->belongsTo(User::class, 'set_by');
     }
+
+    public static function rateFor(int $projectId, int $supplierId, int $materialId, string $unit, $onDate): ?float
+    {
+        $query = self::query()
+            ->where('project_id', $projectId)
+            ->where('supplier_id', $supplierId)
+            ->where('material_id', $materialId)
+            ->whereDate('applies_from', '<=', $onDate)
+            ->orderByDesc('applies_from')
+            ->orderByDesc('id');
+
+        $matched = (clone $query)->whereRaw('LOWER(unit) = ?', [strtolower(trim($unit))])->first();
+        $rate = $matched ?? $query->first();
+
+        return $rate ? (float) $rate->rate : null;
+    }
 }

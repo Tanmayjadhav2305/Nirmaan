@@ -52,6 +52,7 @@ import { PhoneInput } from "../components/ui/PhoneInput";
 import { SkeletonCards, SkeletonRows } from "../components/ui/Skeleton";
 import { Switch } from "../components/ui/Switch";
 import { isValidMobile } from "../lib/phone";
+import { EmptyState } from "../components/ui/EmptyState";
 import billStyles from "./BillsPage.module.css";
 import styles from "./DeliveriesPage.module.css";
 import { toUserMessage } from "../api/errors";
@@ -179,7 +180,22 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "users" && token && hasRole("mc") ? (
+      {!projectId && tab !== "project" && tab !== "security" ? (
+        <EmptyState
+          title="Create a project first"
+          description={
+            hasRole("mc")
+              ? "Users, materials, flats, and the other masters belong to a site. Create the project with building number and address, then continue."
+              : "The owner has not created a project yet. Ask them to add the first site."
+          }
+          action={
+            hasRole("mc") ? (
+              <Button onClick={() => setTab("project")}>Create project</Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+      {projectId && tab === "users" && token && hasRole("mc") ? (
         <UsersPanel
           token={token}
           roles={overview?.roles ?? []}
@@ -191,7 +207,7 @@ export function SettingsPage() {
         />
       ) : null}
       {tab === "security" && token && hasRole("mc") ? <LoginHistoryPanel token={token} /> : null}
-      {tab === "suppliers" && token ? (
+      {projectId && tab === "suppliers" && token ? (
         <SuppliersPanel
           token={token}
           onSaved={async (msg) => {
@@ -201,7 +217,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "materials" && token && hasRole("mc") ? (
+      {projectId && tab === "materials" && token && hasRole("mc") ? (
         <MaterialsPanel
           token={token}
           onSaved={async (msg) => {
@@ -211,7 +227,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "plans" && token ? (
+      {projectId && tab === "plans" && token ? (
         <PlansPanel
           token={token}
           onSaved={async (msg) => {
@@ -221,7 +237,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "unload" && token && hasRole("mc") ? (
+      {projectId && tab === "unload" && token && hasRole("mc") ? (
         <UnloadPanel
           token={token}
           onSaved={async (msg) => {
@@ -231,7 +247,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "flats" && token && hasRole("mc") ? (
+      {projectId && tab === "flats" && token && hasRole("mc") ? (
         <FlatsPanel
           token={token}
           onSaved={async (msg) => {
@@ -241,7 +257,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "labour" && token && hasRole("mc") ? (
+      {projectId && tab === "labour" && token && hasRole("mc") ? (
         <LabourPanel
           token={token}
           onSaved={async (msg) => {
@@ -251,7 +267,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "complaint_types" && token && hasRole("mc") ? (
+      {projectId && tab === "complaint_types" && token && hasRole("mc") ? (
         <ComplaintTypesPanel
           token={token}
           onSaved={async (msg) => {
@@ -261,7 +277,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "payment_modes" && token && hasRole("mc") ? (
+      {projectId && tab === "payment_modes" && token && hasRole("mc") ? (
         <PaymentModesPanel
           token={token}
           onSaved={async (msg) => {
@@ -271,7 +287,7 @@ export function SettingsPage() {
           onError={setError}
         />
       ) : null}
-      {tab === "expense_categories" && token && hasRole("mc") ? (
+      {projectId && tab === "expense_categories" && token && hasRole("mc") ? (
         <ExpenseCategoriesPanel
           token={token}
           onSaved={async (msg) => {
@@ -289,8 +305,10 @@ type ProjectRow = {
   id: number;
   name: string;
   code: string;
+  building_number: string | null;
+  address: string | null;
   is_active: boolean;
-  geofence: SettingsOverview["project"]["geofence"];
+  geofence: NonNullable<SettingsOverview["project"]>["geofence"];
 };
 
 function ProjectPanel({
@@ -311,9 +329,13 @@ function ProjectPanel({
   const [createForm, setCreateForm] = useState({
     name: "",
     code: "",
+    building_number: "",
+    address: "",
   });
   const [form, setForm] = useState({
     name: "",
+    building_number: "",
+    address: "",
     center_lat: "",
     center_lng: "",
     radius_m: "150",
@@ -325,7 +347,13 @@ function ProjectPanel({
       const res = await fetchProjects(token);
       setProjects(res.data);
       refreshUserProjects(
-        res.data.map((p) => ({ id: p.id, name: p.name, code: p.code })),
+        res.data.map((p) => ({
+          id: p.id,
+          name: p.name,
+          code: p.code,
+          building_number: p.building_number,
+          address: p.address,
+        })),
       );
     } finally {
       setLoadingProjects(false);
@@ -343,6 +371,8 @@ function ProjectPanel({
     setEditingId(p.id);
     setForm({
       name: p.name,
+      building_number: p.building_number ?? "",
+      address: p.address ?? "",
       center_lat: String(p.geofence?.center_lat ?? ""),
       center_lng: String(p.geofence?.center_lng ?? ""),
       radius_m: String(p.geofence?.radius_m ?? "150"),
@@ -363,8 +393,10 @@ function ProjectPanel({
       const created = await createProject(token, {
         name: createForm.name.trim(),
         code,
+        building_number: createForm.building_number.trim(),
+        address: createForm.address.trim(),
       });
-      setCreateForm({ name: "", code: "" });
+      setCreateForm({ name: "", code: "", building_number: "", address: "" });
       await loadProjects();
       setProjectId(created.data.id);
       await onSaved(`Created ${created.data.name}. Switched sidebar to this project.`);
@@ -382,6 +414,8 @@ function ProjectPanel({
     try {
       await updateProject(token, editingId, {
         name: form.name,
+        building_number: form.building_number.trim() || null,
+        address: form.address.trim() || null,
         geofence: {
           center_lat: form.center_lat ? Number(form.center_lat) : null,
           center_lng: form.center_lng ? Number(form.center_lng) : null,
@@ -421,6 +455,18 @@ function ProjectPanel({
               })
             }
           />
+          <Input
+            label="Building number"
+            value={createForm.building_number}
+            onChange={(e) => setCreateForm({ ...createForm, building_number: e.target.value })}
+            required
+          />
+          <Input
+            label="Address"
+            value={createForm.address}
+            onChange={(e) => setCreateForm({ ...createForm, address: e.target.value })}
+            required
+          />
         </div>
         <Button type="submit" loading={saving && !editingId}>
           Create project
@@ -433,6 +479,8 @@ function ProjectPanel({
             <tr>
               <th>Name</th>
               <th>Code</th>
+              <th>Building</th>
+              <th>Address</th>
               <th>Active</th>
               <th />
             </tr>
@@ -448,6 +496,8 @@ function ProjectPanel({
                       ) : null}
                     </td>
                     <td className={styles.mono}>{p.code}</td>
+                    <td>{p.building_number || "—"}</td>
+                    <td>{p.address || "—"}</td>
                     <td>
                       <Switch
                         checked={p.is_active}
@@ -483,15 +533,15 @@ function ProjectPanel({
               : null}
             {!loadingProjects && !projects.length ? (
               <tr>
-                <td colSpan={4} className={styles.emptyCell}>
-                  No projects yet — create one above, or re-login after bootstrap.
+                <td colSpan={6} className={styles.emptyCell}>
+                  No projects yet. Create the first site above with building number and address.
                 </td>
               </tr>
             ) : null}
           </tbody>
         </table>
       </div>
-      {loadingProjects ? <SkeletonRows rows={3} cols={4} /> : null}
+      {loadingProjects ? <SkeletonRows rows={3} cols={6} /> : null}
 
       {editing ? (
         <form className={billStyles.formCard} onSubmit={onSaveEdit}>
@@ -505,6 +555,16 @@ function ProjectPanel({
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               required
+            />
+            <Input
+              label="Building number"
+              value={form.building_number}
+              onChange={(e) => setForm({ ...form, building_number: e.target.value })}
+            />
+            <Input
+              label="Address"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
             />
             <Input
               label="Geofence lat"

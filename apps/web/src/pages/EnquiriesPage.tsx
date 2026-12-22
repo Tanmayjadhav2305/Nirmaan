@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   addEnquiryNote,
   clearEnquiryFollowUp,
@@ -7,6 +7,7 @@ import {
   ENQUIRY_STATUSES,
   fetchEnquiries,
   fetchEnquiry,
+  enquiryStatusLabel,
   fetchFlats,
   updateEnquiryStatus,
   type Enquiry,
@@ -36,6 +37,7 @@ const EMPTY_ENQUIRY_FILTERS = { q: "", interest: "", came_through: "" };
 export function EnquiriesPage() {
   const { token, projectId } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [status, setStatus] = useState("");
   const [filters, setFilters] = useState(EMPTY_ENQUIRY_FILTERS);
   const [page, setPage] = useState(1);
@@ -59,7 +61,7 @@ export function EnquiriesPage() {
     mobile: "",
     looking_for: "",
     budget: "",
-    interest: "Warm",
+    interest: "",
     came_through: "",
     notes: "",
     next_follow_up_at: "",
@@ -92,6 +94,18 @@ export function EnquiriesPage() {
     setSelected(null);
   }, [projectId]);
 
+  useEffect(() => {
+    const id = Number(searchParams.get("id"));
+    if (!token || !id) return;
+    void fetchEnquiry(token, id)
+      .then((res) => {
+        setSelected(res.data);
+        setLostReason("");
+        setNote({ body: "", next_follow_up_at: "", task: "" });
+      })
+      .catch(() => undefined);
+  }, [token, searchParams]);
+
   function patchFilters(next: Partial<typeof EMPTY_ENQUIRY_FILTERS>) {
     setFilters((prev) => ({ ...prev, ...next }));
     setPage(1);
@@ -113,12 +127,7 @@ export function EnquiriesPage() {
         return a.localeCompare(b);
       });
       setConfigurations(configs);
-      // Pre-select the middle option when there are several (usually 2 BHK).
-      const preferred =
-        configs.find((c) => /^2\s*bhk$/i.test(c)) ??
-        configs[Math.min(1, Math.max(0, configs.length - 1))] ??
-        "";
-      setForm((prev) => ({ ...prev, looking_for: preferred }));
+      setForm((prev) => ({ ...prev, looking_for: "" }));
     } catch {
       setConfigurations([]);
     } finally {
@@ -272,7 +281,7 @@ export function EnquiriesPage() {
                 <td>{row.mobile}</td>
                 <td>{(row.looking_for ?? []).join(", ") || "—"}</td>
                 <td>{row.interest ?? "—"}</td>
-                <td>{row.status.replaceAll("_", " ")}</td>
+                <td>{enquiryStatusLabel(row.status)}</td>
                 <td>
                   {row.next_follow_up_at
                     ? new Date(row.next_follow_up_at).toLocaleDateString()
@@ -285,7 +294,7 @@ export function EnquiriesPage() {
                 <td colSpan={6} className={styles.emptyCell}>
                   {hasFilters || status
                     ? "No enquiries match these filters."
-                    : "No enquiries yet. Add the first one with + New enquiry."}
+                    : "No enquiries yet."}
                 </td>
               </tr>
             ) : null}
@@ -321,10 +330,10 @@ export function EnquiriesPage() {
               <fieldset className={styles.choiceField}>
                 <legend>Looking for</legend>
                 {configsLoading ? (
-                  <p className={styles.choiceHint}>Loading flat types from this project…</p>
+                  <p className={styles.choiceHint}>Loading…</p>
                 ) : configurations.length === 0 ? (
                   <p className={styles.choiceHint}>
-                    No flat types available.
+                    No flat types yet.
                   </p>
                 ) : (
                   <div className={styles.choiceRow} role="radiogroup" aria-label="Looking for">
@@ -349,7 +358,6 @@ export function EnquiriesPage() {
                 label="Budget"
                 value={form.budget}
                 onChange={(e) => setForm({ ...form, budget: e.target.value })}
-                placeholder="Budget"
               />
               <label className={billStyles.field}>
                 <span>Interest</span>
@@ -357,9 +365,10 @@ export function EnquiriesPage() {
                   value={form.interest}
                   onChange={(e) => setForm({ ...form, interest: e.target.value })}
                 >
-                  <option>Hot</option>
-                  <option>Warm</option>
-                  <option>Cold</option>
+                  <option value="">Select</option>
+                  <option value="Hot">Hot</option>
+                  <option value="Warm">Warm</option>
+                  <option value="Cold">Cold</option>
                 </select>
               </label>
               <Input
@@ -409,7 +418,7 @@ export function EnquiriesPage() {
           <aside className={styles.drawer} onClick={(e) => e.stopPropagation()}>
             <header className={styles.drawerHeader}>
               <div>
-                <p className={styles.eyebrow}>{selected.status.replaceAll("_", " ")}</p>
+                <p className={styles.eyebrow}>{enquiryStatusLabel(selected.status)}</p>
                 <h2>{selected.name}</h2>
               </div>
               <Button variant="ghost" onClick={() => setSelected(null)}>
@@ -438,11 +447,12 @@ export function EnquiriesPage() {
                 </p>
               ) : null}
 
-              {selected.status === "booked" ? (
-                <p className={styles.empty}>
-                  Booked. The status changes only through the booking; cancelling it reopens this
-                  enquiry.
-                </p>
+              {selected.status === "booked" && selected.booking_id ? (
+                <div className={billStyles.actions}>
+                  <Button onClick={() => navigate(`/customers/bookings/${selected.booking_id}`)}>
+                    Open booking
+                  </Button>
+                </div>
               ) : null}
 
               {allowedStatuses.some((s) => s !== "lost") ? (
@@ -451,8 +461,7 @@ export function EnquiriesPage() {
                     (s) => s.key !== "lost" && allowedStatuses.includes(s.key),
                   ).map((s) => (
                     <Button key={s.key} variant="ghost" onClick={() => void onStatus(s.key)}>
-                      {selected.status === "lost" ? "Reopen → " : "→ "}
-                      {s.label}
+                      {selected.status === "lost" ? `Reopen as ${s.label}` : s.label}
                     </Button>
                   ))}
                 </div>
@@ -461,7 +470,7 @@ export function EnquiriesPage() {
               {allowedStatuses.includes("lost") ? (
                 <div className={billStyles.grid}>
                   <Input
-                    label="Lost reason (required to mark lost)"
+                    label="Reason"
                     value={lostReason}
                     onChange={(e) => setLostReason(e.target.value)}
                   />
@@ -503,11 +512,11 @@ export function EnquiriesPage() {
                     </p>
                   </div>
                   <Button variant="ghost" onClick={() => setClearOpen(true)}>
-                    Clear…
+                    Clear
                   </Button>
                 </div>
               ) : (
-                <p className={styles.followUpEmpty}>No follow-up scheduled yet.</p>
+                <p className={styles.followUpEmpty}>No follow-up scheduled.</p>
               )}
 
               <form className={`${billStyles.grid} ${styles.activityComposer}`} onSubmit={onNote}>
@@ -524,7 +533,7 @@ export function EnquiriesPage() {
                   />
                 </label>
                 <Input
-                  label="Next follow-up (optional)"
+                  label="Next follow-up"
                   type="date"
                   value={note.next_follow_up_at}
                   onChange={(e) => setNote({ ...note, next_follow_up_at: e.target.value })}
@@ -533,16 +542,15 @@ export function EnquiriesPage() {
                   label="Follow-up task"
                   value={note.task}
                   onChange={(e) => setNote({ ...note, task: e.target.value })}
-                  placeholder="Reminder call"
                   disabled={!note.next_follow_up_at && !selected.next_follow_up_at}
                 />
-                <Button type="submit">Add to timeline</Button>
+                <Button type="submit">Save note</Button>
               </form>
 
               {clearOpen ? (
                 <ReasonDialog
                   title="Clear follow-up"
-                  description="Removes the scheduled follow-up. It stays visible in the activity timeline."
+                  description="This follow-up will no longer appear on the board."
                   confirmLabel="Clear follow-up"
                   onClose={() => setClearOpen(false)}
                   onConfirm={async (reason) => {

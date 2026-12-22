@@ -4,6 +4,9 @@ import { apiRequest } from "../api/client";
 import {
   fetchDeliveries,
   fetchDelivery,
+  materialLabel,
+  quantityLabel,
+  tickDeliveryLines,
   type DeliveryBillingStatus,
   type DeliveryFilters,
   type DeliveryRow,
@@ -23,6 +26,7 @@ import styles from "./DeliveriesPage.module.css";
 import s from "./SupplierBilling.module.css";
 import { BillingChip, fmtDateTime, money, qty } from "./billingUi";
 import { toUserMessage } from "../api/errors";
+import { projectSiteMeta } from "../lib/projectSite";
 
 
 type MasterOption = { id: number; name: string };
@@ -36,7 +40,8 @@ const BILLING_TABS: Array<{ key: DeliveryBillingStatus | ""; label: string }> = 
 const EMPTY_FILTERS = { supplierId: "", materialId: "", from: "", to: "", q: "" };
 
 export function DeliveriesPage() {
-  const { token, projectId } = useAuth();
+  const { token, projectId, project, hasRole } = useAuth();
+  const canTick = hasRole("ks", "mc");
   const toast = useToast();
   const [summaries, setSummaries] = useState<DeliverySummary[]>([]);
   const [rows, setRows] = useState<DeliveryRow[]>([]);
@@ -53,6 +58,8 @@ export function DeliveriesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<DeliveryRow | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [ticking, setTicking] = useState(false);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -109,6 +116,7 @@ export function DeliveriesPage() {
     try {
       const res = await fetchDelivery(token, row.id);
       setSelected(res.data);
+      setPicked((res.data.lines ?? []).filter((line) => line.status !== "billed").map((line) => line.id));
     } catch (err) {
       const message = toUserMessage(err, "Failed to open delivery");
       toast.error(message);
@@ -119,11 +127,14 @@ export function DeliveriesPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <p className={styles.eyebrow}>Materials</p>
+          <p className={styles.eyebrow}>
+            Materials{projectSiteMeta(project) ? ` · ${projectSiteMeta(project)}` : ""}
+          </p>
           <h1 className={styles.title}>Deliveries</h1>
           <p className={styles.lede}>
-            Material received on site, logged by supervisors with challan proof. A delivery
-            becomes billed when the supplier bill it is on is approved.
+            Material received on site, logged by supervisors with challan proof. Planned
+            quantity drops when the delivery is logged. Tick materials as billed to add them
+            to the expense register.
           </p>
         </div>
       </header>
@@ -237,10 +248,8 @@ export function DeliveriesPage() {
                     <td className={styles.mono}>{row.number}</td>
                     <td>{fmtDateTime(row.received_at)}</td>
                     <td>{row.supplier?.name}</td>
-                    <td>{row.material?.name}</td>
-                    <td className={s.num}>
-                      {qty(row.quantity)} {row.unit}
-                    </td>
+                    <td>{materialLabel(row)}</td>
+                    <td className={s.num}>{quantityLabel(row)}</td>
                     <td>{row.vehicle_no ?? "—"}</td>
                     <td>{row.challan_no ?? "—"}</td>
                     <td>{row.proof_count ?? 0}</td>
@@ -266,7 +275,7 @@ export function DeliveriesPage() {
             <header className={styles.drawerHeader}>
               <div>
                 <p className={styles.eyebrow}>{selected.number}</p>
-                <h2>{selected.material?.name}</h2>
+                <h2>{materialLabel(selected)}</h2>
                 <div style={{ marginTop: 8 }}>
                   <BillingChip status={selected.status} />
                 </div>
@@ -279,9 +288,77 @@ export function DeliveriesPage() {
               <p>
                 <strong>Supplier:</strong> {selected.supplier?.name}
               </p>
-              <p>
-                <strong>Quantity:</strong> {qty(selected.quantity)} {selected.unit}
-              </p>
+              <div className={styles.lineList}>
+                <strong>Materials</strong>
+                {(selected.lines ?? []).map((line) => {
+                  const billed = line.status === "billed";
+                  const rate = billed ? line.rate : line.suggested_rate;
+                  const amount = billed
+                    ? line.amount
+                    : rate != null
+                      ? line.quantity * rate
+                      : null;
+                  return (
+                    <label key={line.id} className={styles.lineRow}>
+                      {canTick && !billed ? (
+                        <input
+                          type="checkbox"
+                          checked={picked.includes(line.id)}
+                          onChange={() =>
+                            setPicked((prev) =>
+                              prev.includes(line.id) ? prev.filter((id) => id !== line.id) : [...prev, line.id],
+                            )
+                          }
+                        />
+                      ) : (
+                        <span />
+                      )}
+                      <span>
+                        <strong>{line.material?.name ?? "Material"}</strong>
+                        <span className={styles.lineMeta}>
+                          {qty(line.quantity)} {line.unit}
+                          {rate != null ? ` · ${money(rate)} / ${line.unit}` : " · No agreed rate"}
+                          {amount != null ? ` · ${money(amount)}` : ""}
+                        </span>
+                      </span>
+                      <BillingChip status={line.status} />
+                    </label>
+                  );
+                })}
+                {canTick && (selected.lines ?? []).some((line) => line.status !== "billed") ? (
+                  <Button
+                    loading={ticking}
+                    disabled={!picked.length}
+                    onClick={() => {
+                      if (!token) return;
+                      const missing = (selected.lines ?? []).filter(
+                        (line) => picked.includes(line.id) && line.suggested_rate == null,
+                      );
+                      if (missing.length) {
+                        toast.error(
+                          `Set an agreed rate before billing: ${missing.map((line) => line.material?.name ?? "material").join(", ")}.`,
+                        );
+                        return;
+                      }
+                      setTicking(true);
+                      tickDeliveryLines(token, picked)
+                        .then(async (res) => {
+                          toast.success(res.message);
+                          const fresh = await fetchDelivery(token, selected.id);
+                          setSelected(fresh.data);
+                          setPicked(
+                            (fresh.data.lines ?? []).filter((line) => line.status !== "billed").map((line) => line.id),
+                          );
+                          await load();
+                        })
+                        .catch((err) => toast.error(toUserMessage(err, "Could not mark billed")))
+                        .finally(() => setTicking(false));
+                    }}
+                  >
+                    Mark selected as billed
+                  </Button>
+                ) : null}
+              </div>
               <p>
                 <strong>Received:</strong> {fmtDateTime(selected.received_at)}
               </p>
@@ -304,12 +381,11 @@ export function DeliveriesPage() {
                   <strong>Remarks:</strong> {selected.remarks}
                 </p>
               ) : null}
-              <p>
-                <strong>Supplier bill:</strong>{" "}
-                {selected.bill
-                  ? `${selected.bill.bill_no} (${selected.bill.status.replaceAll("_", " ")})`
-                  : "Not on any bill yet"}
-              </p>
+              {selected.bill ? (
+                <p>
+                  <strong>Supplier bill:</strong> {selected.bill.bill_no} ({selected.bill.status.replaceAll("_", " ")})
+                </p>
+              ) : null}
               {selected.gps_inside_boundary === false ? (
                 <p>
                   <strong>GPS:</strong> Logged outside the site boundary

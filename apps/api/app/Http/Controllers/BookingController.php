@@ -41,10 +41,33 @@ class BookingController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
+        $request->validate([
+            'queue' => ['nullable', Rule::in(['booking', 'payment', 'refund', 'any'])],
+        ]);
+
         $filtered = Booking::query()->where('project_id', $project->id);
         Listing::search($filtered, $request->string('q')->toString(), ['customer_name', 'customer_mobile', 'flat.number']);
         if ($request->filled('wing')) {
             $filtered->whereHas('flat', fn ($q) => $q->where('wing', $request->string('wing')->toString()));
+        }
+
+        $queue = $request->string('queue')->toString();
+        if ($queue === 'booking') {
+            $filtered->where('approval_status', Booking::APPROVAL_PENDING)
+                ->where('stage', '!=', Booking::STAGE_CANCELLED);
+        } elseif ($queue === 'payment') {
+            $filtered->whereHas('payments', fn ($q) => $q->where('approval_status', BookingPayment::STATUS_PENDING));
+        } elseif ($queue === 'refund') {
+            $filtered->whereHas('refunds', fn ($q) => $q->where('status', BookingRefund::STATUS_PENDING));
+        } elseif ($queue === 'any') {
+            $filtered->where(function ($q) {
+                $q->where(function ($pending) {
+                    $pending->where('approval_status', Booking::APPROVAL_PENDING)
+                        ->where('stage', '!=', Booking::STAGE_CANCELLED);
+                })
+                    ->orWhereHas('payments', fn ($p) => $p->where('approval_status', BookingPayment::STATUS_PENDING))
+                    ->orWhereHas('refunds', fn ($r) => $r->where('status', BookingRefund::STATUS_PENDING));
+            });
         }
 
         $withRelations = [
@@ -83,6 +106,19 @@ class BookingController extends Controller
             'summary' => [
                 'booked' => $bookedFlats,
                 'total' => $totalFlats,
+                'pending_bookings' => Booking::query()
+                    ->where('project_id', $project->id)
+                    ->where('approval_status', Booking::APPROVAL_PENDING)
+                    ->where('stage', '!=', Booking::STAGE_CANCELLED)
+                    ->count(),
+                'pending_payments' => BookingPayment::query()
+                    ->whereHas('booking', fn ($q) => $q->where('project_id', $project->id))
+                    ->where('approval_status', BookingPayment::STATUS_PENDING)
+                    ->count(),
+                'pending_refunds' => BookingRefund::query()
+                    ->whereHas('booking', fn ($q) => $q->where('project_id', $project->id))
+                    ->where('status', BookingRefund::STATUS_PENDING)
+                    ->count(),
             ],
             'data' => collect($page->items())->map(fn (Booking $b) => $this->serialize($b, withLatestNote: true))->values(),
             'meta' => Listing::meta($page),

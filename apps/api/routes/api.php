@@ -11,7 +11,6 @@ use App\Http\Controllers\DeliveryController;
 use App\Http\Controllers\EnquiryController;
 use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\ExpenseRegisterController;
-use App\Http\Controllers\LabourAttendanceController;
 use App\Http\Controllers\SearchController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\SupplierBillController;
@@ -46,11 +45,8 @@ Route::middleware(['auth:sanctum', 'account.usable', 'throttle:api'])->group(fun
     Route::get('/materials/masters', [DeliveryController::class, 'masters']);
     Route::get('/deliveries', [DeliveryController::class, 'index']);
     Route::post('/deliveries', [DeliveryController::class, 'store']);
+    Route::post('/deliveries/tick', [DeliveryController::class, 'tick']);
     Route::get('/deliveries/{delivery}', [DeliveryController::class, 'show']);
-
-    Route::get('/labour-attendance', [LabourAttendanceController::class, 'index']);
-    Route::get('/labour-attendance/day', [LabourAttendanceController::class, 'day']);
-    Route::post('/labour-attendance', [LabourAttendanceController::class, 'store']);
 
     Route::get('/expense-register', [ExpenseRegisterController::class, 'index']);
     Route::get('/expense-register/export', [ExpenseRegisterController::class, 'export']);

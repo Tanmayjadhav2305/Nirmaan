@@ -32,16 +32,27 @@ class BillVerificationService
     {
         $groups = [];
         foreach ($deliveries as $delivery) {
-            $key = self::groupKey((int) $delivery->material_id, (string) $delivery->unit);
-            $groups[$key] ??= [
-                'material_id' => (int) $delivery->material_id,
-                'material' => $delivery->material?->name,
-                'unit' => trim((string) $delivery->unit),
-                'delivered_qty' => 0.0,
-                'delivery_count' => 0,
-            ];
-            $groups[$key]['delivered_qty'] = round($groups[$key]['delivered_qty'] + (float) $delivery->quantity, 3);
-            $groups[$key]['delivery_count']++;
+            $rows = $delivery->relationLoaded('lines') && $delivery->lines->isNotEmpty()
+                ? $delivery->lines
+                : collect([(object) [
+                    'material_id' => $delivery->material_id,
+                    'unit' => $delivery->unit,
+                    'quantity' => $delivery->quantity,
+                    'material' => $delivery->material,
+                ]]);
+
+            foreach ($rows as $row) {
+                $key = self::groupKey((int) $row->material_id, (string) $row->unit);
+                $groups[$key] ??= [
+                    'material_id' => (int) $row->material_id,
+                    'material' => $row->material?->name ?? $delivery->material?->name,
+                    'unit' => trim((string) $row->unit),
+                    'delivered_qty' => 0.0,
+                    'delivery_count' => 0,
+                ];
+                $groups[$key]['delivered_qty'] = round($groups[$key]['delivered_qty'] + (float) $row->quantity, 3);
+                $groups[$key]['delivery_count']++;
+            }
         }
 
         return $groups;
@@ -49,7 +60,7 @@ class BillVerificationService
 
     public function verify(SupplierBill $bill): array
     {
-        $bill->loadMissing(['lines.material', 'deliveries.material', 'deliveries.attachments']);
+        $bill->loadMissing(['lines.material', 'deliveries.material', 'deliveries.lines.material', 'deliveries.attachments']);
 
         $groups = self::groupDeliveries($bill->deliveries);
         $blocking = [];

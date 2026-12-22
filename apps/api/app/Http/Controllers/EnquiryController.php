@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\BusinessRuleException;
+use App\Models\Booking;
 use App\Models\Enquiry;
 use App\Models\EnquiryActivity;
 use App\Models\Role;
@@ -307,6 +308,12 @@ class EnquiryController extends Controller
         ];
 
         if ($detailed) {
+            $activeBooking = $enquiry->bookings()
+                ->where('stage', '!=', Booking::STAGE_CANCELLED)
+                ->orderByDesc('id')
+                ->first();
+            $payload['booking_id'] = $activeBooking?->id
+                ?? $enquiry->bookings()->orderByDesc('id')->value('id');
             $payload['activities'] = $enquiry->relationLoaded('activities')
                 ? $enquiry->activities->map(fn (EnquiryActivity $a) => [
                     'id' => $a->id,

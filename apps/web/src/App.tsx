@@ -3,7 +3,6 @@ import { useAuth } from "./auth/AuthContext";
 import { AppShell } from "./layouts/AppShell";
 import { AccountPage } from "./pages/AccountPage";
 import { AgreedRatesPage } from "./pages/AgreedRatesPage";
-import { AttendancePage } from "./pages/AttendancePage";
 import { AuditLogPage } from "./pages/AuditLogPage";
 import { BillsPage } from "./pages/BillsPage";
 import {
@@ -18,7 +17,6 @@ import {
   ComplaintsPage,
   NewComplaintPage,
 } from "./pages/ComplaintsPage";
-import { CustomerMoneyPage } from "./pages/CustomerMoneyPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ExpenseRegisterPage } from "./pages/ExpenseRegisterPage";
 import { ExpensesPage } from "./pages/ExpensesPage";
@@ -51,8 +49,7 @@ export default function App() {
         <Route path="materials/deliveries" element={<DeliveriesPage />} />
         <Route path="materials/bills" element={<BillsPage />} />
         <Route path="materials/rates" element={<AgreedRatesPage />} />
-        <Route path="materials/customer-money" element={<CustomerMoneyPage />} />
-        <Route path="materials/attendance" element={<AttendancePage />} />
+        <Route path="materials/customer-money" element={<Navigate to="/customers/bookings?queue=any" replace />} />
         <Route path="expenses" element={<ExpensesPage />} />
         <Route path="expenses/register" element={<ExpenseRegisterPage />} />
         <Route path="customers/enquiries" element={<EnquiriesPage />} />

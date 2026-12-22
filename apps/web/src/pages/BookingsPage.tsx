@@ -7,6 +7,7 @@ import {
   addBookingRefund,
   approveBooking,
   approveBookingPayment,
+  approveBookingRefund,
   cancelBooking,
   clearBookingFollowUp,
   createBooking,
@@ -17,7 +18,9 @@ import {
   fetchPaymentModes,
   isOverpaymentError,
   markFollowUpDone,
+  rejectBooking,
   rejectBookingPayment,
+  rejectBookingRefund,
   stageLabel,
   updateBookingStage,
   type Booking,
@@ -25,6 +28,7 @@ import {
   type PaymentMode,
   type StageChange,
 } from "../api/customers";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { ReasonDialog } from "../components/ui/ReasonDialog";
 import { CancelBookingDialog, StageDialog } from "./BookingDialogs";
 import { EMPTY_META, type PageMeta } from "../api/paging";
@@ -63,8 +67,10 @@ function BookingCard({
           <p className={board.cardName}>{booking.customer_name}</p>
           <div className={board.flat}>{booking.flat?.label}</div>
         </div>
-        <span className={badgeClass(booking.follow_up_badge)}>
-          {booking.follow_up_badge ?? "done"}
+        <span className={badgeClass(booking.approval_status === "pending" ? "due" : booking.follow_up_badge)}>
+          {booking.approval_status === "pending"
+            ? "Waiting approval"
+            : followUpLabel(booking.follow_up_badge)}
         </span>
       </div>
       <p className={board.note}>
@@ -82,19 +88,74 @@ function BookingCard({
   );
 }
 
-const EMPTY_BOOKING_FILTERS = { q: "", wing: "", stage: "" };
+const EMPTY_BOOKING_FILTERS = { q: "", wing: "", stage: "", queue: "" };
+
+const QUEUE_TABS = [
+  { key: "", label: "All bookings" },
+  { key: "any", label: "Needs attention" },
+  { key: "booking", label: "Waiting approval" },
+  { key: "payment", label: "Payments to confirm" },
+  { key: "refund", label: "Refunds to pay" },
+] as const;
+
+const BOARD_STAGES = BOOKING_STAGES.filter((s) => s.key !== "cancelled");
+
+function followUpLabel(badge?: string) {
+  if (badge === "overdue") return "Overdue";
+  if (badge === "due") return "Due today";
+  if (badge === "upcoming") return "Upcoming";
+  return "On track";
+}
+
+function approvalLabel(status?: string) {
+  if (status === "approved") return "Approved";
+  if (status === "rejected") return "Rejected";
+  return "Waiting approval";
+}
+
+function collectionLabel(status?: string) {
+  if (status === "paid") return "Paid in full";
+  if (status === "partial") return "Part paid";
+  if (status === "pending") return "Not received";
+  return status ? status.replaceAll("_", " ") : "—";
+}
+
+function receiptLabel(status?: string) {
+  if (status === "approved") return "Confirmed";
+  if (status === "rejected") return "Rejected";
+  if (status === "pending") return "Waiting confirmation";
+  if (status === "paid") return "Paid";
+  return status ? status.replaceAll("_", " ") : "—";
+}
+
+function chipClass(status?: string) {
+  if (status === "approved" || status === "paid") return `${board.statusChip} ${board.statusOk}`;
+  if (status === "rejected" || status === "cancelled") return `${board.statusChip} ${board.statusBad}`;
+  if (status === "pending" || status === "partial") return `${board.statusChip} ${board.statusWait}`;
+  return board.statusChip;
+}
 
 export function BookingsPage() {
   const { token, projectId, hasRole } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const canApprove = hasRole("mc", "ks");
+  const canCreate = hasRole("ps", "mc");
   const [rows, setRows] = useState<Booking[]>([]);
   const [meta, setMeta] = useState<PageMeta>(EMPTY_META);
   const [kanban, setKanban] = useState<Record<string, Booking[]>>({});
   const [stageCounts, setStageCounts] = useState<Record<string, number>>({});
   const [wings, setWings] = useState<string[]>([]);
-  const [summary, setSummary] = useState({ booked: 0, total: 0 });
-  const [view, setView] = useState<"kanban" | "table">("kanban");
-  const [filters, setFilters] = useState(EMPTY_BOOKING_FILTERS);
+  const [summary, setSummary] = useState({
+    booked: 0,
+    total: 0,
+    pending_bookings: 0,
+    pending_payments: 0,
+    pending_refunds: 0,
+  });
+  const queueParam = searchParams.get("queue") ?? "";
+  const [view, setView] = useState<"kanban" | "table">(queueParam ? "table" : "kanban");
+  const [filters, setFilters] = useState({ ...EMPTY_BOOKING_FILTERS, queue: queueParam });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +170,13 @@ export function BookingsPage() {
       setKanban(res.kanban);
       setStageCounts(res.stage_counts);
       setWings(res.wings);
-      setSummary(res.summary);
+      setSummary({
+        booked: res.summary.booked,
+        total: res.summary.total,
+        pending_bookings: res.summary.pending_bookings ?? 0,
+        pending_payments: res.summary.pending_payments ?? 0,
+        pending_refunds: res.summary.pending_refunds ?? 0,
+      });
       setError(null);
     } catch (err) {
       setError(toUserMessage(err, "Failed to load bookings"));
@@ -126,9 +193,21 @@ export function BookingsPage() {
     setPage(1);
   }, [projectId]);
 
+  useEffect(() => {
+    const nextQueue = searchParams.get("queue") ?? "";
+    setFilters((prev) => (prev.queue === nextQueue ? prev : { ...prev, queue: nextQueue }));
+    if (nextQueue) setView("table");
+  }, [searchParams]);
+
   function patchFilters(next: Partial<typeof EMPTY_BOOKING_FILTERS>) {
     setFilters((prev) => ({ ...prev, ...next }));
     setPage(1);
+    if ("queue" in next) {
+      const params = new URLSearchParams(searchParams);
+      if (next.queue) params.set("queue", next.queue);
+      else params.delete("queue");
+      setSearchParams(params, { replace: true });
+    }
   }
 
   function viewAllInStage(stage: string) {
@@ -146,6 +225,9 @@ export function BookingsPage() {
           <h1 className={styles.title}>Bookings</h1>
           <p className={styles.lede}>
             {summary.booked} of {summary.total} flats booked.
+            {canApprove && (summary.pending_bookings || summary.pending_payments || summary.pending_refunds)
+              ? ` ${summary.pending_bookings + summary.pending_payments + summary.pending_refunds} waiting for approval.`
+              : ""}
           </p>
         </div>
         <div className={board.actions}>
@@ -165,11 +247,44 @@ export function BookingsPage() {
               Table
             </button>
           </div>
-          {hasRole("ps", "mc") ? (<Button onClick={() => navigate("/customers/bookings/new")}>+ New booking</Button>) : null}
+          {canCreate ? <Button onClick={() => navigate("/customers/bookings/new")}>+ New booking</Button> : null}
         </div>
       </header>
 
       {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
+
+      {canApprove ? (
+        <div className={billStyles.tabs} role="tablist">
+          {QUEUE_TABS.map((tab) => {
+            const count =
+              tab.key === "any"
+                ? summary.pending_bookings + summary.pending_payments + summary.pending_refunds
+                : tab.key === "booking"
+                  ? summary.pending_bookings
+                  : tab.key === "payment"
+                    ? summary.pending_payments
+                    : tab.key === "refund"
+                      ? summary.pending_refunds
+                      : null;
+            return (
+              <button
+                key={tab.key || "all"}
+                type="button"
+                role="tab"
+                aria-selected={filters.queue === tab.key}
+                className={`${billStyles.tab} ${filters.queue === tab.key ? billStyles.tabActive : ""}`}
+                onClick={() => {
+                  patchFilters({ queue: tab.key, stage: "" });
+                  if (tab.key) setView("table");
+                }}
+              >
+                {tab.label}
+                {count !== null ? ` (${count})` : ""}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <ListToolbar canClear={hasFilters} onClear={() => patchFilters(EMPTY_BOOKING_FILTERS)}>
         <SearchInput value={filters.q} onChange={(q) => patchFilters({ q })} placeholder="Search customer, mobile, flat no." />
@@ -195,7 +310,7 @@ export function BookingsPage() {
         <SkeletonRows rows={6} cols={6} />
       ) : view === "kanban" ? (
         <div className={board.board}>
-          {BOOKING_STAGES.map((stage) => {
+          {BOARD_STAGES.map((stage) => {
             const cards = kanban[stage.key] ?? [];
             const total = stageCounts[stage.key] ?? cards.length;
             return (
@@ -211,7 +326,7 @@ export function BookingsPage() {
                     onOpen={(id) => navigate(`/customers/bookings/${id}`)}
                   />
                 ))}
-                {!cards.length ? <p className={styles.empty}>No cards</p> : null}
+                {!cards.length ? <p className={styles.empty}>None</p> : null}
                 {total > cards.length ? (
                   <Button variant="ghost" onClick={() => viewAllInStage(stage.key)}>
                     View all {total}
@@ -230,6 +345,8 @@ export function BookingsPage() {
                   <th>Customer</th>
                   <th>Flat</th>
                   <th>Stage</th>
+                  <th>Approval</th>
+                  <th>Payment</th>
                   <th>Agreement</th>
                   <th>Booking date</th>
                   <th>Next follow-up</th>
@@ -247,7 +364,9 @@ export function BookingsPage() {
                       <div className={styles.empty}>{row.customer_mobile}</div>
                     </td>
                     <td className={styles.mono}>{row.flat?.label}</td>
-                    <td>{row.stage.replaceAll("_", " ")}</td>
+                    <td>{stageLabel(row.stage)}</td>
+                    <td>{approvalLabel(row.approval_status)}</td>
+                    <td>{collectionLabel(row.payment_status)}</td>
                     <td>₹{row.agreement_value.toLocaleString("en-IN")}</td>
                     <td>{fmtDate(row.booking_date)}</td>
                     <td>
@@ -259,14 +378,18 @@ export function BookingsPage() {
                 ))}
                 {!rows.length ? (
                   <tr>
-                    <td colSpan={6} className={styles.emptyCell}>
-                      {hasFilters ? (
-                        "No bookings match these filters."
-                      ) : (
-                        <>
-                          No bookings yet. <Link to="/customers/bookings/new">Create one</Link>
-                        </>
-                      )}
+                    <td colSpan={8} className={styles.emptyCell}>
+                      {filters.queue
+                        ? "Nothing waiting in this list."
+                        : hasFilters
+                          ? "No bookings match these filters."
+                          : canCreate
+                            ? (
+                              <>
+                                No bookings yet. <Link to="/customers/bookings/new">Create one</Link>
+                              </>
+                              )
+                            : "No bookings yet."}
                     </td>
                   </tr>
                 ) : null}
@@ -302,8 +425,19 @@ export function BookingDetailPage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [overpay, setOverpay] = useState<{ paymentId: number; message: string } | null>(null);
+  const [rejecting, setRejecting] = useState<{
+    title: string;
+    description?: string;
+    confirm: string;
+    run: (reason: string) => Promise<void>;
+  } | null>(null);
+  const [confirm, setConfirm] = useState<{
+    description: string;
+    confirmLabel: string;
+    tone?: "primary" | "danger";
+    run: () => Promise<void>;
+  } | null>(null);
   const canApprove = hasRole("mc", "ks");
-  // Notes and follow-ups belong to sales (and the owner); accounts only read them.
   const canSales = hasRole("ps", "mc");
 
   async function load() {
@@ -342,14 +476,16 @@ export function BookingDetailPage() {
     try {
       await approveBookingPayment(token, booking.id, paymentId, overpaymentReason);
       setOverpay(null);
+      setNotice("Payment confirmed.");
       await load();
     } catch (err) {
       if (isOverpaymentError(err) && !overpaymentReason) {
+        setConfirm(null);
         setOverpay({ paymentId, message: err.message });
         return;
       }
-      setError(toUserMessage(err, "Could not approve payment"));
       setOverpay(null);
+      throw new Error(toUserMessage(err, "Could not approve payment"));
     }
   }
 
@@ -357,9 +493,11 @@ export function BookingDetailPage() {
     if (!token || !booking) return;
     try {
       await markFollowUpDone(token, booking.id);
+      setConfirm(null);
       await load();
     } catch (err) {
       setError(toUserMessage(err, "Could not mark follow-up done"));
+      throw err;
     }
   }
 
@@ -393,38 +531,48 @@ export function BookingDetailPage() {
 
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
+      <header className={`${styles.header} ${board.detailHeader}`}>
         <div>
           <p className={styles.eyebrow}>Customers / Bookings</p>
           <h1 className={styles.title}>{booking.customer_name}</h1>
           <p className={styles.lede}>
-            {booking.flat?.label} · {booking.customer_mobile} · approval{" "}
-            {booking.approval_status ?? "—"} · payment {booking.payment_status ?? "—"}
+            {booking.flat?.label} · {booking.customer_mobile}
           </p>
+          <div className={board.statusRow}>
+            <span className={chipClass(booking.stage)}>{stageLabel(booking.stage)}</span>
+            <span className={chipClass(booking.approval_status)}>{approvalLabel(booking.approval_status)}</span>
+            <span className={chipClass(booking.payment_status)}>{collectionLabel(booking.payment_status)}</span>
+          </div>
         </div>
-        <div className={board.actions}>
-          <span className={styles.empty}>Stage: {stageLabel(booking.stage)}</span>
-          {booking.stage !== "cancelled" && booking.approval_status !== "approved" ? (
-            <span className={styles.empty}>Stage moves after approval</span>
-          ) : null}
+        <Button variant="ghost" onClick={() => navigate("/customers/bookings")}>
+          Back
+        </Button>
+      </header>
+
+      {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
+      {notice ? <p className={board.noticeBanner}>{notice}</p> : null}
+
+      {booking.next_stage || (canApprove && booking.stage !== "cancelled" && booking.approval_status === "approved") ? (
+        <div className={board.actionBar}>
           {booking.next_stage ? (
             <Button onClick={() => setStageDialog("next")}>
               Move to {stageLabel(booking.next_stage)}
             </Button>
           ) : null}
           {canApprove && booking.stage !== "cancelled" && booking.approval_status === "approved" ? (
-            <Button variant="ghost" onClick={() => setStageDialog("override")}>
+            <Button variant="secondary" onClick={() => setStageDialog("override")}>
               Override stage
             </Button>
           ) : null}
-          <Button variant="ghost" onClick={() => navigate("/customers/bookings")}>
-            Back
-          </Button>
+          {canApprove && booking.stage !== "cancelled" && booking.approval_status === "approved" ? (
+            <div className={board.actionBarEnd}>
+              <Button variant="danger" onClick={() => setCancelOpen(true)}>
+                Cancel booking
+              </Button>
+            </div>
+          ) : null}
         </div>
-      </header>
-
-      {error ? <p className={styles.error}>{error}</p> : null}
-      {notice ? <p className={styles.empty}>{notice}</p> : null}
+      ) : null}
 
       {stageDialog ? (
         <StageDialog
@@ -438,6 +586,8 @@ export function BookingDetailPage() {
       {cancelOpen ? (
         <CancelBookingDialog
           hasEnquiry={!!booking.enquiry_id}
+          customerName={booking.customer_name}
+          flatLabel={booking.flat?.label}
           onClose={() => setCancelOpen(false)}
           onSubmit={async (reason, followUp) => {
             if (!token) return;
@@ -455,9 +605,9 @@ export function BookingDetailPage() {
 
       {overpay ? (
         <ReasonDialog
-          title="Authorize overpayment"
-          description={overpay.message}
-          confirmLabel="Authorize and approve"
+          title="Are you sure?"
+          description={`${overpay.message} Authorize this overpayment?`}
+          confirmLabel="Yes, authorize payment"
           onClose={() => setOverpay(null)}
           onConfirm={(reason) => onApprovePayment(overpay.paymentId, reason)}
         />
@@ -465,9 +615,9 @@ export function BookingDetailPage() {
 
       {clearOpen ? (
         <ReasonDialog
-          title="Clear follow-up"
-          description="Removes the scheduled follow-up. The previous date stays in the timeline."
-          confirmLabel="Clear follow-up"
+          title="Are you sure?"
+          description="Clear this follow-up? It will no longer appear on the board."
+          confirmLabel="Yes, clear follow-up"
           onClose={() => setClearOpen(false)}
           onConfirm={async (reason) => {
             if (!token) return;
@@ -484,25 +634,79 @@ export function BookingDetailPage() {
       ) : null}
 
       {canApprove && booking.approval_status === "pending" ? (
-        <div className={billStyles.actions}>
-          <Button
-            onClick={async () => {
-              if (!token) return;
-              await approveBooking(token, booking.id);
-              await load();
-            }}
-          >
-            Approve booking
-          </Button>
+        <div className={board.pendingBar}>
+          <p>This booking is waiting for approval.</p>
+          <div className={board.pendingActions}>
+            <Button
+              onClick={() =>
+                setConfirm({
+                  description: `Approve the booking for ${booking.customer_name}${booking.flat?.label ? ` on ${booking.flat.label}` : ""}? The flat will be marked as booked.`,
+                  confirmLabel: "Yes, approve booking",
+                  run: async () => {
+                    if (!token) return;
+                    try {
+                      await approveBooking(token, booking.id);
+                      setConfirm(null);
+                      setNotice("Booking approved. The flat is now booked.");
+                      await load();
+                    } catch (err) {
+                      setError(toUserMessage(err, "Could not approve booking"));
+                      throw err;
+                    }
+                  },
+                })
+              }
+            >
+              Approve booking
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() =>
+                setRejecting({
+                  title: "Are you sure?",
+                  description: `Reject the booking for ${booking.customer_name}? The flat will become available again.`,
+                  confirm: "Yes, reject booking",
+                  run: async (reason) => {
+                    if (!token) return;
+                    await rejectBooking(token, booking.id, reason);
+                    setRejecting(null);
+                    setNotice("Booking rejected. The flat is available again.");
+                    await load();
+                  },
+                })
+              }
+            >
+              Reject booking
+            </Button>
+          </div>
         </div>
       ) : null}
 
-      {canApprove && booking.stage !== "cancelled" && booking.approval_status === "approved" ? (
-        <div className={billStyles.actions}>
-          <Button variant="ghost" onClick={() => setCancelOpen(true)}>
-            Cancel booking
-          </Button>
-        </div>
+      {rejecting ? (
+        <ReasonDialog
+          title={rejecting.title}
+          description={rejecting.description}
+          confirmLabel={rejecting.confirm}
+          onClose={() => setRejecting(null)}
+          onConfirm={async (reason) => {
+            try {
+              await rejecting.run(reason);
+            } catch (err) {
+              setError(toUserMessage(err, "Could not complete this action"));
+              setRejecting(null);
+            }
+          }}
+        />
+      ) : null}
+
+      {confirm ? (
+        <ConfirmDialog
+          description={confirm.description}
+          confirmLabel={confirm.confirmLabel}
+          tone={confirm.tone}
+          onClose={() => setConfirm(null)}
+          onConfirm={confirm.run}
+        />
       ) : null}
 
       <div className={board.detailLayout}>
@@ -510,23 +714,34 @@ export function BookingDetailPage() {
           <h2>Payment ledger</h2>
           {booking.approval_status === "approved" && booking.stage !== "cancelled" ? (
             <form
-              className={billStyles.grid}
-              onSubmit={async (e) => {
+              className={board.payForm}
+              onSubmit={(e) => {
                 e.preventDefault();
-                if (!token) return;
-                try {
-                  await addBookingPayment(token, booking.id, {
-                    amount: Number(pay.amount),
-                    payment_mode_id: Number(pay.payment_mode_id),
-                    paid_on: pay.paid_on,
-                    reference: pay.reference || null,
-                    notes: pay.notes || null,
-                  });
-                  setPay((p) => ({ ...p, amount: "", reference: "", notes: "" }));
-                  await load();
-                } catch (err) {
-                  setError(toUserMessage(err, "Could not add payment"));
-                }
+                const amount = Number(pay.amount);
+                const mode = modes.find((m) => String(m.id) === pay.payment_mode_id)?.name ?? "the selected mode";
+                setConfirm({
+                  description: `Record a payment of ₹${amount.toLocaleString("en-IN")} by ${mode} on ${pay.paid_on}?`,
+                  confirmLabel: "Yes, record payment",
+                  run: async () => {
+                    if (!token) return;
+                    try {
+                      await addBookingPayment(token, booking.id, {
+                        amount,
+                        payment_mode_id: Number(pay.payment_mode_id),
+                        paid_on: pay.paid_on,
+                        reference: pay.reference || null,
+                        notes: pay.notes || null,
+                      });
+                      setPay((p) => ({ ...p, amount: "", reference: "", notes: "" }));
+                      setConfirm(null);
+                      setNotice("Payment recorded. Waiting for confirmation.");
+                      await load();
+                    } catch (err) {
+                      setError(toUserMessage(err, "Could not add payment"));
+                      throw err;
+                    }
+                  },
+                });
               }}
             >
               <Input
@@ -562,63 +777,89 @@ export function BookingDetailPage() {
                 value={pay.reference}
                 onChange={(e) => setPay({ ...pay, reference: e.target.value })}
               />
-              <Button type="submit">Add payment (needs approval)</Button>
+              <div className={board.payFormActions}>
+                <Button type="submit">Record payment</Button>
+              </div>
             </form>
           ) : null}
 
           <div className={styles.tableWrap}>
-            <table className={styles.table}>
+            <table className={board.ledgerTable}>
               <thead>
                 <tr>
                   <th>Date</th>
                   <th>Amount</th>
                   <th>Mode</th>
                   <th>Status</th>
-                  <th></th>
+                  {canApprove && booking.payments?.some((p) => p.approval_status === "pending") ? (
+                    <th></th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody>
                 {(booking.payments ?? []).map((p) => (
                   <tr key={p.id}>
-                    <td>{p.paid_on}</td>
+                    <td>{fmtDate(p.paid_on)}</td>
                     <td>₹{p.amount.toLocaleString("en-IN")}</td>
                     <td>{p.mode}</td>
                     <td>
-                      {p.approval_status}
+                      {receiptLabel(p.approval_status)}
+                      {p.rejection_reason ? (
+                        <div className={board.note}>{p.rejection_reason}</div>
+                      ) : null}
                       {p.overpayment_reason ? (
                         <div className={board.note}>
-                          Overpayment authorized by {p.overpayment_authorized_by ?? "—"}:{" "}
+                          Overpayment approved by {p.overpayment_authorized_by ?? "accounts"}:{" "}
                           {p.overpayment_reason}
                         </div>
                       ) : null}
                     </td>
-                    <td>
-                      {canApprove && p.approval_status === "pending" ? (
-                        <div className={billStyles.actions}>
-                          <Button onClick={() => void onApprovePayment(p.id)}>
-                            Approve
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            onClick={async () => {
-                              if (!token) return;
-                              const reason = window.prompt("Reason?");
-                              if (!reason) return;
-                              await rejectBookingPayment(token, booking.id, p.id, reason);
-                              await load();
-                            }}
-                          >
-                            Reject
-                          </Button>
-                        </div>
-                      ) : null}
-                    </td>
+                    {canApprove && booking.payments?.some((row) => row.approval_status === "pending") ? (
+                      <td>
+                        {p.approval_status === "pending" ? (
+                          <div className={board.pendingActions}>
+                            <Button
+                              onClick={() =>
+                                setConfirm({
+                                  description: `Confirm payment of ₹${p.amount.toLocaleString("en-IN")}${p.mode ? ` by ${p.mode}` : ""}?`,
+                                  confirmLabel: "Yes, confirm payment",
+                                  run: async () => {
+                                    await onApprovePayment(p.id);
+                                    setConfirm(null);
+                                  },
+                                })
+                              }
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              variant="danger"
+                              onClick={() =>
+                                setRejecting({
+                                  title: "Are you sure?",
+                                  description: `Reject this payment of ₹${p.amount.toLocaleString("en-IN")}?`,
+                                  confirm: "Yes, reject payment",
+                                  run: async (reason) => {
+                                    if (!token) return;
+                                    await rejectBookingPayment(token, booking.id, p.id, reason);
+                                    setRejecting(null);
+                                    await load();
+                                  },
+                                })
+                              }
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        ) : null}
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
                 {!booking.payments?.length ? (
                   <tr>
-                    <td colSpan={5} className={styles.emptyCell}>
-                      No ledger entries yet.
+                    <td colSpan={4} className={styles.emptyCell}>
+                      No payments recorded yet.
                     </td>
                   </tr>
                 ) : null}
@@ -626,7 +867,10 @@ export function BookingDetailPage() {
             </table>
           </div>
 
-          {booking.stage === "cancelled" && canApprove ? (
+          {booking.stage === "cancelled" &&
+          canApprove &&
+          ((booking.available_to_refund ?? booking.refundable ?? 0) > 0 ||
+            (booking.refunds ?? []).length > 0) ? (
             <>
               <h2>
                 Refunds (available ₹
@@ -638,24 +882,35 @@ export function BookingDetailPage() {
                   : ""}
                 )
               </h2>
+              {(booking.available_to_refund ?? booking.refundable ?? 0) > 0 ? (
               <form
-                className={billStyles.grid}
-                onSubmit={async (e) => {
+                className={board.payForm}
+                onSubmit={(e) => {
                   e.preventDefault();
-                  if (!token) return;
-                  try {
-                    await addBookingRefund(token, booking.id, {
-                      amount: Number(refund.amount),
-                      payment_mode_id: refund.payment_mode_id
-                        ? Number(refund.payment_mode_id)
-                        : null,
-                      comments: refund.comments || null,
-                    });
-                    setRefund({ amount: "", payment_mode_id: "", comments: "" });
-                    await load();
-                  } catch (err) {
-                    setError(toUserMessage(err, "Could not create refund"));
-                  }
+                  const amount = Number(refund.amount);
+                  setConfirm({
+                    description: `Request a refund of ₹${amount.toLocaleString("en-IN")} for ${booking.customer_name}?`,
+                    confirmLabel: "Yes, request refund",
+                    tone: "danger",
+                    run: async () => {
+                      if (!token) return;
+                      try {
+                        await addBookingRefund(token, booking.id, {
+                          amount,
+                          payment_mode_id: refund.payment_mode_id
+                            ? Number(refund.payment_mode_id)
+                            : null,
+                          comments: refund.comments || null,
+                        });
+                        setRefund({ amount: "", payment_mode_id: "", comments: "" });
+                        setConfirm(null);
+                        await load();
+                      } catch (err) {
+                        setError(toUserMessage(err, "Could not create refund"));
+                        throw err;
+                      }
+                    },
+                  });
                 }}
               >
                 <Input
@@ -680,24 +935,72 @@ export function BookingDetailPage() {
                   </select>
                 </label>
                 <Input
-                  label="Comments / forfeiture note"
+                  label="Comments"
                   value={refund.comments}
                   onChange={(e) => setRefund({ ...refund, comments: e.target.value })}
                 />
-                <Button type="submit">Request refund</Button>
+                <div className={board.payFormActions}>
+                  <Button type="submit">Request refund</Button>
+                </div>
               </form>
+              ) : null}
               {(booking.refunds ?? []).map((r) => (
                 <div key={r.id} className={styles.proof}>
                   <span>
-                    ₹{r.amount.toLocaleString("en-IN")} · {r.status}
+                    ₹{r.amount.toLocaleString("en-IN")} · {receiptLabel(r.status)}
                   </span>
                   <span>{r.comments ?? r.rejection_reason ?? ""}</span>
+                  {canApprove && r.status === "pending" ? (
+                    <div className={board.pendingActions}>
+                      <Button
+                        onClick={() =>
+                          setConfirm({
+                            description: `Mark the refund of ₹${r.amount.toLocaleString("en-IN")} as paid?`,
+                            confirmLabel: "Yes, mark paid",
+                            run: async () => {
+                              if (!token) return;
+                              try {
+                                await approveBookingRefund(token, booking.id, r.id, {
+                                  paid_on: new Date().toISOString().slice(0, 10),
+                                });
+                                setConfirm(null);
+                                await load();
+                              } catch (err) {
+                                setError(toUserMessage(err, "Could not mark refund paid"));
+                                throw err;
+                              }
+                            },
+                          })
+                        }
+                      >
+                        Mark paid
+                      </Button>
+                      <Button
+                        variant="danger"
+                        onClick={() =>
+                          setRejecting({
+                            title: "Are you sure?",
+                            description: `Reject this refund of ₹${r.amount.toLocaleString("en-IN")}?`,
+                            confirm: "Yes, reject refund",
+                            run: async (reason) => {
+                              if (!token) return;
+                              await rejectBookingRefund(token, booking.id, r.id, reason);
+                              setRejecting(null);
+                              await load();
+                            },
+                          })
+                        }
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </>
           ) : null}
 
-          <h2>Notes & timeline</h2>
+          <h2>Activity</h2>
           {canSales ? (
           <form className={billStyles.grid} onSubmit={onNote}>
             <label className={billStyles.field} style={{ gridColumn: "1 / -1" }}>
@@ -740,14 +1043,11 @@ export function BookingDetailPage() {
               </article>
             ))}
             {!booking.notes?.length ? (
-              <p className={styles.empty}>No timeline entries yet.</p>
+              <p className={styles.empty}>No notes yet.</p>
             ) : null}
           </div>
 
-          <h2>Change log</h2>
-          <p className={styles.empty} style={{ marginTop: -8 }}>
-            Every change to this booking, its payments and refunds, with who made it.
-          </p>
+          <h2>History</h2>
           <HistoryTimeline module="booking" id={booking.id} refreshKey={booking} />
         </section>
 
@@ -768,7 +1068,7 @@ export function BookingDetailPage() {
             <strong>₹{booking.agreement_value.toLocaleString("en-IN")}</strong>
           </div>
           <div className={board.meta}>
-            <span>Approved received</span>
+            <span>Received</span>
             <strong>
               ₹{(booking.received_approved ?? booking.booking_amount).toLocaleString("en-IN")} (
               {booking.received_pct ?? 0}%)
@@ -776,7 +1076,7 @@ export function BookingDetailPage() {
           </div>
           <div className={board.meta}>
             <span>Payment status</span>
-            <strong>{booking.payment_status ?? "—"}</strong>
+            <strong>{collectionLabel(booking.payment_status)}</strong>
           </div>
           <div className={board.meta}>
             <span>Next follow-up</span>
@@ -787,10 +1087,20 @@ export function BookingDetailPage() {
             </strong>
           </div>
           {canSales && booking.next_follow_up_at && booking.stage !== "cancelled" ? (
-            <div className={billStyles.actions}>
-              <Button onClick={() => void onFollowUpDone()}>Mark done</Button>
-              <Button variant="ghost" onClick={() => setClearOpen(true)}>
-                Clear…
+            <div className={board.pendingActions}>
+              <Button
+                onClick={() =>
+                  setConfirm({
+                    description: "Mark this follow-up as done?",
+                    confirmLabel: "Yes, mark done",
+                    run: onFollowUpDone,
+                  })
+                }
+              >
+                Mark done
+              </Button>
+              <Button variant="secondary" onClick={() => setClearOpen(true)}>
+                Clear follow-up
               </Button>
             </div>
           ) : null}
@@ -849,20 +1159,20 @@ export function NewBookingPage() {
   const enquiryId = params.get("enquiry_id");
 
   const [wings, setWings] = useState<string[]>([]);
-  const [wing, setWing] = useState("B");
+  const [wing, setWing] = useState("");
   const [flats, setFlats] = useState<Flat[]>([]);
   const [flatId, setFlatId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     customer_name: "",
     customer_mobile: "",
-    agreement_value: "7850000",
-    parking: "1 covered",
-    booking_amount: "200000",
+    agreement_value: "",
+    parking: "",
+    booking_amount: "",
     paid_by: "",
     booking_date: new Date().toISOString().slice(0, 10),
     next_follow_up_at: "",
-    next_follow_up_task: "Share draft agreement",
+    next_follow_up_task: "",
   });
 
   const selected = useMemo(
@@ -873,8 +1183,13 @@ export function NewBookingPage() {
   useEffect(() => {
     if (!token) return;
     void (async () => {
-      const res = await fetchFlats(token, wing);
-      setWings(res.wings.length ? res.wings : [wing]);
+      const res = await fetchFlats(token, wing || undefined);
+      const nextWings = res.wings.length ? res.wings : [];
+      setWings(nextWings);
+      if (!wing && nextWings[0]) {
+        setWing(nextWings[0]);
+        return;
+      }
       setFlats(res.data);
       setFlatId(null);
     })();
@@ -895,7 +1210,7 @@ export function NewBookingPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!token || !flatId) {
-      setError("Select an available flat.");
+              setError("Choose an available flat.");
       return;
     }
     setError(null);
@@ -951,8 +1266,7 @@ export function NewBookingPage() {
             inputMode="numeric"
             maxLength={10}
             pattern="[0-9]{10}"
-            title="10-digit mobile number"
-            hint="10-digit mobile number"
+            title="Mobile number"
             required
           />
           <label className={billStyles.field}>
@@ -1083,7 +1397,7 @@ export function NewBookingPage() {
           ) : null}
         </div>
 
-        <Button type="submit">Save booking (awaits Accounts/Owner approval)</Button>
+        <Button type="submit">Save booking</Button>
       </form>
     </div>
   );

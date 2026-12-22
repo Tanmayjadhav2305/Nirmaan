@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\DeliveryAttachment;
 use App\Models\ProjectExpense;
 use App\Models\ProjectExpenseAttachment;
 use App\Models\Role;
@@ -37,7 +38,7 @@ class ExpenseRegisterController extends Controller
             "COUNT(*) as row_count,
              COALESCE(SUM(r.claimed_amount), 0) as claimed,
              COALESCE(SUM(CASE WHEN r.status = 'counted' THEN r.counted_amount ELSE 0 END), 0) as counted,
-             COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind = 'bill' THEN r.counted_amount ELSE 0 END), 0) as bills,
+             COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind IN ('bill', 'delivery') THEN r.counted_amount ELSE 0 END), 0) as bills,
              COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind = 'expense' THEN r.counted_amount ELSE 0 END), 0) as additional,
              COALESCE(SUM(CASE WHEN r.status = 'waiting' THEN r.claimed_amount ELSE 0 END), 0) as waiting"
         )->first();
@@ -45,7 +46,7 @@ class ExpenseRegisterController extends Controller
         $byProject = (clone $filtered)
             ->where('r.status', 'counted')
             ->select('r.project_id')
-            ->selectRaw("COALESCE(SUM(CASE WHEN r.kind = 'bill' THEN r.counted_amount ELSE 0 END), 0) as bills")
+            ->selectRaw("COALESCE(SUM(CASE WHEN r.kind IN ('bill', 'delivery') THEN r.counted_amount ELSE 0 END), 0) as bills")
             ->selectRaw("COALESCE(SUM(CASE WHEN r.kind = 'expense' THEN r.counted_amount ELSE 0 END), 0) as additional")
             ->groupBy('r.project_id')
             ->get()
@@ -91,12 +92,7 @@ class ExpenseRegisterController extends Controller
             ])->values(),
             'filters' => [
                 'projects' => $projects->map(fn ($p) => ['id' => $p->id, 'name' => $p->name, 'code' => $p->code])->values(),
-                'categories' => DB::table('expense_categories')
-                    ->whereIn('project_id', $projectIds)
-                    ->select('name')
-                    ->distinct()
-                    ->orderBy('name')
-                    ->pluck('name'),
+                'categories' => $this->categoryNames($projectIds),
                 'suppliers' => DB::table('suppliers')->orderBy('name')->get(['id', 'name']),
                 'people' => $this->people($projectIds),
             ],
@@ -112,7 +108,7 @@ class ExpenseRegisterController extends Controller
         $names = $projects->pluck('name', 'id');
 
         $totals = (clone $filtered)->selectRaw(
-            "COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind = 'bill' THEN r.counted_amount ELSE 0 END), 0) as bills,
+            "COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind IN ('bill', 'delivery') THEN r.counted_amount ELSE 0 END), 0) as bills,
              COALESCE(SUM(CASE WHEN r.status = 'counted' AND r.kind = 'expense' THEN r.counted_amount ELSE 0 END), 0) as additional"
         )->first();
 
@@ -133,7 +129,11 @@ class ExpenseRegisterController extends Controller
                 foreach ($rows as $row) {
                     fputcsv($out, array_map([$this, 'safeCell'], [
                         $names[$row['project']['id']] ?? '',
-                        $row['kind'] === 'bill' ? 'Supplier bill' : 'Additional expense',
+                        match ($row['kind']) {
+                            'bill' => 'Supplier bill',
+                            'delivery' => 'Billed delivery',
+                            default => 'Additional expense',
+                        },
                         $row['reference'],
                         $row['date'],
                         $row['title'],
@@ -189,7 +189,7 @@ class ExpenseRegisterController extends Controller
     private function filters(Request $request): array
     {
         return $request->validate([
-            'kind' => ['nullable', Rule::in(['bill', 'expense'])],
+            'kind' => ['nullable', Rule::in(['bill', 'expense', 'delivery'])],
             'status' => ['nullable', Rule::in(['counted', 'waiting', 'rejected', 'closed', 'all'])],
             'category' => ['nullable', 'string', 'max:80'],
             'supplier_id' => ['nullable', 'integer'],
@@ -237,8 +237,27 @@ class ExpenseRegisterController extends Controller
                 pe.reviewed_by as verified_by_id, pe.reviewed_at as verified_at, pe.submitted_at as submitted_at
             ");
 
+        // Ticked delivery lines become counted spend. Old bill-approved deliveries stay
+        // on their supplier bill so amounts are not counted twice.
+        $deliveries = DB::table('delivery_lines as dl')
+            ->join('deliveries as d', 'd.id', '=', 'dl.delivery_id')
+            ->join('materials as m', 'm.id', '=', 'dl.material_id')
+            ->join('suppliers as s', 's.id', '=', 'd.supplier_id')
+            ->whereIn('d.project_id', $projectIds)
+            ->where('dl.status', 'billed')
+            ->where('dl.billed_via', 'tick')
+            ->whereNotNull('dl.amount')
+            ->selectRaw("
+                'delivery' as kind, dl.id as id, d.project_id as project_id, DATE(dl.billed_at) as entry_date,
+                d.number as reference, m.name as title, s.name as party, m.name as category,
+                d.supplier_id as supplier_id, CAST(NULL AS INTEGER) as category_id,
+                d.logged_by as added_by_id, dl.amount as claimed_amount, dl.amount as counted_amount,
+                'counted' as status, 'billed' as raw_status,
+                dl.billed_by as verified_by_id, dl.billed_at as verified_at, d.created_at as submitted_at
+            ");
+
         return DB::query()
-            ->fromSub($bills->unionAll($expenses), 'r')
+            ->fromSub($bills->unionAll($expenses)->unionAll($deliveries), 'r')
             ->leftJoin('users as u', 'u.id', '=', 'r.added_by_id')
             ->leftJoin('roles as ro', 'ro.id', '=', 'u.role_id');
     }
@@ -308,10 +327,24 @@ class ExpenseRegisterController extends Controller
                 ->get()
                 ->groupBy('supplier_bill_id');
 
-        return $rows->map(function ($row) use ($receipts, $billPhotos) {
-            $urls = $row->kind === 'expense'
-                ? ($receipts[$row->id] ?? collect())->map(fn ($a) => $a->url)->filter()->values()->all()
-                : ($billPhotos[$row->id] ?? collect())->map(fn ($d) => $d->url)->filter()->values()->all();
+        $deliveryIds = $rows->where('kind', 'delivery')->isEmpty()
+            ? []
+            : DB::table('delivery_lines')->whereIn('id', $rows->where('kind', 'delivery')->pluck('id'))->pluck('delivery_id', 'id');
+
+        $deliveryPhotos = $deliveryIds === [] || $deliveryIds->isEmpty()
+            ? collect()
+            : DeliveryAttachment::query()
+                ->whereIn('delivery_id', $deliveryIds->values())
+                ->orderBy('id')
+                ->get()
+                ->groupBy('delivery_id');
+
+        return $rows->map(function ($row) use ($receipts, $billPhotos, $deliveryIds, $deliveryPhotos) {
+            $urls = match ($row->kind) {
+                'expense' => ($receipts[$row->id] ?? collect())->map(fn ($a) => $a->url)->filter()->values()->all(),
+                'bill' => ($billPhotos[$row->id] ?? collect())->map(fn ($d) => $d->url)->filter()->values()->all(),
+                default => ($deliveryPhotos[$deliveryIds[$row->id] ?? 0] ?? collect())->map(fn ($a) => $a->url)->filter()->values()->all(),
+            };
 
             return [
                 'kind' => $row->kind,
@@ -335,7 +368,12 @@ class ExpenseRegisterController extends Controller
                 'verified_by' => $row->verified_by_name,
                 'verified_at' => $row->verified_at ? (string) $row->verified_at : null,
                 'receipts' => $urls,
-                'history_module' => $row->kind === 'bill' ? 'supplier_bill' : 'project_expense',
+                'history_module' => match ($row->kind) {
+                    'bill' => 'supplier_bill',
+                    'delivery' => 'delivery',
+                    default => 'project_expense',
+                },
+                'delivery_id' => $row->kind === 'delivery' ? (int) ($deliveryIds[$row->id] ?? 0) : null,
             ];
         });
     }
@@ -350,6 +388,10 @@ class ExpenseRegisterController extends Controller
                 SupplierBill::STATUS_CANCELLED => 'Cancelled',
                 default => (string) $raw,
             };
+        }
+
+        if ($kind === 'delivery') {
+            return 'Billed';
         }
 
         return match ($raw) {
@@ -376,13 +418,43 @@ class ExpenseRegisterController extends Controller
     private function people(array $projectIds)
     {
         $ids = DB::table('project_expenses')->whereIn('project_id', $projectIds)->select('submitted_by as id')
-            ->union(DB::table('supplier_bills')->whereIn('project_id', $projectIds)->select('entered_by as id'));
+            ->union(DB::table('supplier_bills')->whereIn('project_id', $projectIds)->select('entered_by as id'))
+            ->union(
+                DB::table('deliveries')
+                    ->whereIn('project_id', $projectIds)
+                    ->whereExists(function ($q) {
+                        $q->select(DB::raw(1))
+                            ->from('delivery_lines')
+                            ->whereColumn('delivery_lines.delivery_id', 'deliveries.id')
+                            ->where('delivery_lines.billed_via', 'tick');
+                    })
+                    ->select('logged_by as id')
+            );
 
         return DB::table('users')
             ->whereIn('id', DB::query()->fromSub($ids, 'p')->select('p.id'))
             ->orderBy('name')
             ->limit(300)
             ->get(['id', 'name']);
+    }
+
+    private function categoryNames(array $projectIds)
+    {
+        $expenses = DB::table('expense_categories')
+            ->whereIn('project_id', $projectIds)
+            ->select('name');
+
+        $materials = DB::table('delivery_lines as dl')
+            ->join('deliveries as d', 'd.id', '=', 'dl.delivery_id')
+            ->join('materials as m', 'm.id', '=', 'dl.material_id')
+            ->whereIn('d.project_id', $projectIds)
+            ->where('dl.billed_via', 'tick')
+            ->select('m.name');
+
+        return DB::query()
+            ->fromSub($expenses->union($materials), 'c')
+            ->orderBy('name')
+            ->pluck('name');
     }
 
     private function absolute(string $url): string

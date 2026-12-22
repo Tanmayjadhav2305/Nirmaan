@@ -15,7 +15,9 @@ return [
     |
     */
 
-    'paths' => ['api/*', 'sanctum/csrf-cookie'],
+    // Include bare paths too: on this host /api is stripped before Laravel boots,
+    // so requests arrive as /login, /dashboard, etc. (not only api/*).
+    'paths' => ['*', 'api/*', 'sanctum/csrf-cookie', 'login', 'logout', 'me', 'dashboard', 'up'],
 
     'allowed_methods' => ['*'],
 

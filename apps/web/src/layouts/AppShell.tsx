@@ -1,14 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { logoutRequest } from "../api/auth";
 import { useAuth } from "../auth/AuthContext";
 import { NAV_SECTIONS } from "../auth/navConfig";
-import type { RoleCode } from "../auth/types";
+import type { Project, RoleCode } from "../auth/types";
 import { GlobalSearch } from "../components/GlobalSearch";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { Button } from "../components/ui/Button";
+import { EmptyState } from "../components/ui/EmptyState";
 import { TopProgress } from "../components/ui/TopProgress";
 import { BRAND } from "../brand";
+import { projectSiteMeta } from "../lib/projectSite";
 import styles from "./AppShell.module.css";
 
 function pageTitle(pathname: string): string {
@@ -63,7 +65,7 @@ function ProjectSwitcher({
   projectId,
   onSelect,
 }: {
-  projects: Array<{ id: number; name: string }>;
+  projects: Project[];
   projectId: number | null;
   onSelect: (id: number) => void;
 }) {
@@ -72,6 +74,7 @@ function ProjectSwitcher({
   const listId = useId();
   const active = projects.find((p) => p.id === projectId) ?? projects[0];
   const canSwitch = projects.length > 1;
+  const siteMeta = projectSiteMeta(active);
 
   useEffect(() => {
     if (!open) return;
@@ -117,11 +120,12 @@ function ProjectSwitcher({
         </span>
         <span className={styles.projectText}>
           <span className={styles.projectName}>{active?.name ?? "Project"}</span>
+          {siteMeta ? <span className={styles.projectHint}>{siteMeta}</span> : null}
           {canSwitch ? (
             <span className={styles.projectHint}>Tap to switch · {projects.length} sites</span>
-          ) : (
+          ) : !siteMeta ? (
             <span className={styles.projectHint}>Active site</span>
-          )}
+          ) : null}
         </span>
         {canSwitch ? (
           <span className={styles.projectChevron} aria-hidden>
@@ -151,7 +155,12 @@ function ProjectSwitcher({
                       <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </span>
-                  <span className={styles.projectOptionName}>{p.name}</span>
+                  <span className={styles.projectOptionName}>
+                    {p.name}
+                    {projectSiteMeta(p) ? (
+                      <span className={styles.projectHint}> · {projectSiteMeta(p)}</span>
+                    ) : null}
+                  </span>
                   {selected ? (
                     <span className={styles.projectCheck} aria-hidden>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.4">
@@ -172,9 +181,13 @@ function ProjectSwitcher({
 export function AppShell() {
   const { user, logout, hasRole, projectId, setProjectId } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const projects = user?.projects ?? [];
   const title = pageTitle(location.pathname);
   const [navOpen, setNavOpen] = useState(false);
+  const missingProject = projects.length === 0;
+  const allowWithoutProject =
+    location.pathname === "/settings" || location.pathname === "/account";
 
   useEffect(() => {
     setNavOpen(false);
@@ -281,12 +294,28 @@ export function AppShell() {
             <div className={styles.topbarTitle}>{title}</div>
           </div>
           <div className={styles.topbarRight}>
-            <GlobalSearch />
+            {missingProject ? null : <GlobalSearch />}
             <ThemeToggle />
           </div>
         </header>
         <main className={styles.main}>
-          <Outlet />
+          {missingProject && !allowWithoutProject ? (
+            <EmptyState
+              title="Create a project first"
+              description={
+                hasRole("mc")
+                  ? "Add the site name, building number, and address. Deliveries, billing, and the rest of the portal start from that project."
+                  : "The owner has not created a project yet. Ask them to add the first site, then sign in again."
+              }
+              action={
+                hasRole("mc") ? (
+                  <Button onClick={() => navigate("/settings")}>Create project</Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
     </div>

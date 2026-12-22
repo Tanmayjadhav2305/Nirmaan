@@ -35,24 +35,26 @@ class SearchController extends Controller
 
         if ($user->hasRole(Role::KS, Role::MC, Role::GJ)) {
             Delivery::query()
-                ->with(['supplier:id,name', 'material:id,name'])
+                ->with(['supplier:id,name', 'material:id,name', 'lines.material:id,name'])
                 ->where('project_id', $project->id)
                 ->where(function ($builder) use ($term, $like) {
                     $builder->where('number', $like, $term)
                         ->orWhere('vehicle_no', $like, $term)
                         ->orWhere('challan_no', $like, $term)
                         ->orWhereHas('supplier', fn ($s) => $s->where('name', $like, $term))
-                        ->orWhereHas('material', fn ($m) => $m->where('name', $like, $term));
+                        ->orWhereHas('material', fn ($m) => $m->where('name', $like, $term))
+                        ->orWhereHas('lines.material', fn ($m) => $m->where('name', $like, $term));
                 })
                 ->orderByDesc('id')
                 ->limit(5)
                 ->get()
                 ->each(function (Delivery $d) use (&$results) {
+                    $materials = $d->lines->map(fn ($line) => $line->material?->name)->filter()->implode(', ');
                     $results[] = [
                         'type' => 'delivery',
                         'id' => $d->id,
                         'title' => $d->number,
-                        'subtitle' => trim(($d->material?->name ?? '').' · '.($d->supplier?->name ?? '')),
+                        'subtitle' => trim(($materials !== '' ? $materials : ($d->material?->name ?? '')).' · '.($d->supplier?->name ?? '')),
                         'href' => '/materials/deliveries',
                     ];
                 });

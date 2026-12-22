@@ -18,13 +18,17 @@ export function ReasonDialog({
 }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     const text = reason.trim();
     if (!text) return;
     setBusy(true);
+    setError(null);
     try {
       await onConfirm(text);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not complete this action.");
     } finally {
       setBusy(false);
     }
@@ -41,6 +45,7 @@ export function ReasonDialog({
       >
         <h2>{title}</h2>
         {description ? <p className={styles.description}>{description}</p> : null}
+        {error ? <p className={styles.description} style={{ color: "var(--danger)" }}>{error}</p> : null}
         <label className={styles.field}>
           <span>Reason (required)</span>
           <textarea
@@ -57,7 +62,7 @@ export function ReasonDialog({
         </label>
         <div className={styles.actions}>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Back
+            No, go back
           </Button>
           <Button variant="danger" onClick={() => void submit()} disabled={busy || !reason.trim()}>
             {busy ? "Saving…" : confirmLabel}

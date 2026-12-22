@@ -263,7 +263,15 @@ class SupplierBillController extends Controller
                 throw ValidationException::withMessages(['verification' => $verification['blocking']]);
             }
 
-            $deliveries->each(fn (Delivery $delivery) => $delivery->update(['status' => Delivery::STATUS_BILLED]));
+            $deliveries->each(function (Delivery $delivery) use ($user) {
+                $delivery->lines()->update([
+                    'status' => \App\Models\DeliveryLine::STATUS_BILLED,
+                    'billed_via' => \App\Models\DeliveryLine::VIA_BILL,
+                    'billed_by' => $user->id,
+                    'billed_at' => now(),
+                ]);
+                $delivery->update(['status' => Delivery::STATUS_BILLED]);
+            });
 
             $locked->update([
                 'status' => SupplierBill::STATUS_APPROVED,
@@ -429,7 +437,7 @@ class SupplierBillController extends Controller
         $supplierId = (int) $data['supplier_id'];
 
         $deliveries = Delivery::query()
-            ->with('material')
+            ->with(['material', 'lines'])
             ->whereIn('id', $ids)
             ->lockForUpdate()
             ->get();
@@ -447,6 +455,16 @@ class SupplierBillController extends Controller
             }
             if ($delivery->status !== Delivery::STATUS_NOT_BILLED) {
                 throw ValidationException::withMessages(['delivery_ids' => "{$delivery->number} is already billed."]);
+            }
+            if ($delivery->lines->count() > 1) {
+                throw ValidationException::withMessages([
+                    'delivery_ids' => "{$delivery->number} has several materials. Mark it billed on the Deliveries page.",
+                ]);
+            }
+            if ($delivery->lines->contains(fn ($line) => $line->status === \App\Models\DeliveryLine::STATUS_BILLED)) {
+                throw ValidationException::withMessages([
+                    'delivery_ids' => "{$delivery->number} already has billed materials. Mark the rest on the Deliveries page.",
+                ]);
             }
         }
 

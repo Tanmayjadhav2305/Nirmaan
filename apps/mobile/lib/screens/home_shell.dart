@@ -10,7 +10,6 @@ import '../theme/nirmaan_theme.dart';
 import '../widgets/ui.dart';
 import 'account_screen.dart';
 import 'expenses_screen.dart';
-import 'attendance_screen.dart';
 import 'log_delivery_screen.dart';
 import 'my_tickets_screen.dart';
 
@@ -161,12 +160,6 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
-  Future<void> _openAttendance() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => AttendanceScreen(auth: widget.auth)),
-    );
-  }
-
   Future<void> _openWebPortal() async {
     final uri = Uri.parse(kWebPortalUrl);
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -196,11 +189,13 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final user = widget.auth.user!;
     final projectName = widget.auth.activeProjectName;
+    final projectSiteMeta = widget.auth.activeProjectSiteMeta;
     final displayName = user.name.trim().isEmpty ? user.roleName : user.name.trim();
     final onHome = _navIndex == 0 && (user.isSupervisor || user.isEngineer);
 
     final switcher = _ProjectSwitcher(
       projectName: projectName,
+      projectSiteMeta: projectSiteMeta,
       projects: user.projects,
       activeProjectId: widget.auth.activeProjectId,
       attention: _attention,
@@ -266,12 +261,6 @@ class _HomeShellState extends State<HomeShell> {
                     onTap: _openLogDelivery,
                   ),
                   quickActions: [
-                    _QuickTile(
-                      icon: Icons.groups_outlined,
-                      label: 'Attendance',
-                      caption: 'Labour on site',
-                      onTap: _openAttendance,
-                    ),
                     _QuickTile(
                       icon: Icons.confirmation_number_outlined,
                       label: 'Tickets',
@@ -624,7 +613,12 @@ class _HomeTab extends StatelessWidget {
                 spacing: gap,
                 runSpacing: gap,
                 children: [
-                  for (final tile in quickActions) SizedBox(width: tileW, child: tile),
+                  for (var i = 0; i < quickActions.length; i++)
+                    SizedBox(
+                      // Three leftover tiles: keep a 2-up row, then let the last one fill the width.
+                      width: quickActions.length == 3 && i == 2 ? constraints.maxWidth : tileW,
+                      child: quickActions[i],
+                    ),
                 ],
               );
             },
@@ -823,6 +817,7 @@ class _HeroStat extends StatelessWidget {
 class _ProjectSwitcher extends StatelessWidget {
   const _ProjectSwitcher({
     required this.projectName,
+    required this.projectSiteMeta,
     required this.projects,
     required this.activeProjectId,
     required this.attention,
@@ -830,6 +825,7 @@ class _ProjectSwitcher extends StatelessWidget {
   });
 
   final String projectName;
+  final String projectSiteMeta;
   final List<Map<String, dynamic>> projects;
   final int? activeProjectId;
   final List<Map<String, dynamic>> attention;
@@ -934,6 +930,13 @@ class _ProjectSwitcher extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15),
                     ),
+                    if (!empty && projectSiteMeta.isNotEmpty)
+                      Text(
+                        projectSiteMeta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFFC6D1E2), fontSize: 11, fontWeight: FontWeight.w500),
+                      ),
                   ],
                 ),
               ),
@@ -1054,12 +1057,26 @@ class _MaterialTab extends StatelessWidget {
   List<_MaterialTotal> _totals() {
     final byKey = <String, _MaterialTotal>{};
     for (final row in rows) {
-      final name = '${(row['material'] as Map?)?['name'] ?? 'Material'}';
-      final unit = '${row['unit'] ?? ''}';
-      final t = byKey.putIfAbsent('$name|$unit', () => _MaterialTotal(name, unit));
-      t.quantity += num.tryParse('${row['quantity']}') ?? 0;
-      t.deliveries++;
-      if (row['status'] != 'billed') t.unbilled++;
+      final lines = (row['lines'] as List<dynamic>? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      if (lines.isEmpty) {
+        final name = '${(row['material'] as Map?)?['name'] ?? 'Material'}';
+        final unit = '${row['unit'] ?? ''}';
+        final t = byKey.putIfAbsent('$name|$unit', () => _MaterialTotal(name, unit));
+        t.quantity += num.tryParse('${row['quantity']}') ?? 0;
+        t.deliveries++;
+        if (row['status'] != 'billed') t.unbilled++;
+        continue;
+      }
+      for (final line in lines) {
+        final name = '${(line['material'] as Map?)?['name'] ?? 'Material'}';
+        final unit = '${line['unit'] ?? ''}';
+        final t = byKey.putIfAbsent('$name|$unit', () => _MaterialTotal(name, unit));
+        t.quantity += num.tryParse('${line['quantity']}') ?? 0;
+        t.deliveries++;
+        if (line['status'] != 'billed') t.unbilled++;
+      }
     }
     return byKey.values.toList()..sort((a, b) => b.deliveries.compareTo(a.deliveries));
   }
@@ -1287,10 +1304,17 @@ class _DeliveryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final lines = (row['lines'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
     final material = row['material'] as Map<String, dynamic>?;
     final supplier = row['supplier'] as Map<String, dynamic>?;
     final billed = row['status'] == 'billed';
     final at = DateTime.tryParse('${row['received_at'] ?? ''}')?.toLocal();
+    final names = lines
+        .map((line) => '${(line['material'] as Map?)?['name'] ?? ''}')
+        .where((name) => name.isNotEmpty)
+        .join(', ');
     final meta = [
       if ((supplier?['name'] ?? '').toString().isNotEmpty) supplier!['name'],
       if ((row['number'] ?? '').toString().isNotEmpty) row['number'],
@@ -1308,8 +1332,8 @@ class _DeliveryRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${material?['name'] ?? 'Material'}',
-                  maxLines: 1,
+                  names.isNotEmpty ? names : '${material?['name'] ?? 'Material'}',
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                 ),
@@ -1327,7 +1351,15 @@ class _DeliveryRow extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              _Quantity(value: _qty(row['quantity']), unit: '${row['unit'] ?? ''}'),
+              lines.length > 1
+                  ? Text(
+                      '${lines.length} materials',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    )
+                  : _Quantity(
+                      value: _qty(lines.isEmpty ? row['quantity'] : lines.first['quantity']),
+                      unit: '${lines.isEmpty ? (row['unit'] ?? '') : (lines.first['unit'] ?? '')}',
+                    ),
               const SizedBox(height: 4),
               Text(
                 billed ? 'Billed' : 'Not billed',

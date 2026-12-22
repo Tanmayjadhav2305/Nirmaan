@@ -27,9 +27,9 @@ export function GlobalSearch() {
   const { token, projectId, hasRole } = useAuth();
   // Only name what this role can actually find (the API filters results the same way).
   const placeholder = hasRole("mc")
-    ? "Search flats, customers, suppliers, bills…"
+    ? "Search flats, customers, suppliers, deliveries…"
     : hasRole("ks")
-      ? "Search deliveries, bills, suppliers…"
+      ? "Search bookings, deliveries, suppliers…"
       : "Search flats, enquiries, bookings, complaints…";
   const navigate = useNavigate();
   const listId = useId();

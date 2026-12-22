@@ -81,9 +81,7 @@ export function HistoryTimeline({
                       aria-expanded={isOpen}
                       onClick={() => setOpen(isOpen ? null : entry.id)}
                     >
-                      {isOpen
-                        ? "Hide details"
-                        : `${entry.changes.length} field${entry.changes.length === 1 ? "" : "s"}`}
+                      {isOpen ? "Hide details" : "Details"}
                     </button>
                     {isOpen ? (
                       <table className={styles.changes}>

@@ -28,23 +28,8 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { label: "Deliveries", path: "/materials/deliveries", roles: ["ks", "mc"] },
       {
-        label: "Approve Bills",
-        path: "/materials/bills",
-        roles: ["ks", "mc"],
-      },
-      {
         label: "Agreed rates",
         path: "/materials/rates",
-        roles: ["ks", "mc"],
-      },
-      {
-        label: "Customer money",
-        path: "/materials/customer-money",
-        roles: ["ks", "mc"],
-      },
-      {
-        label: "Labour attendance",
-        path: "/materials/attendance",
         roles: ["ks", "mc"],
       },
     ],

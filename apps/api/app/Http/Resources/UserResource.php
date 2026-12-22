@@ -21,11 +21,9 @@ class UserResource extends JsonResource
                 'code' => $this->role?->code,
                 'name' => $this->role?->name,
             ]),
-            'projects' => $this->whenLoaded('projects', fn () => $this->projects->map(fn ($project) => [
-                'id' => $project->id,
-                'name' => $project->name,
-                'code' => $project->code,
-            ])->values()),
+            'projects' => $this->whenLoaded('projects', fn () => $this->projects->map(
+                fn ($project) => $project->toSiteArray()
+            )->values()),
         ];
     }
 }

@@ -68,14 +68,31 @@ class AuthUser {
     return int.tryParse('$id');
   }
 
-  String? projectNameFor(int? id) {
+  Map<String, dynamic>? projectFor(int? id) {
     if (id == null) return null;
     for (final p in projects) {
       final pid = p['id'];
       final asInt = pid is int ? pid : (pid is num ? pid.toInt() : int.tryParse('$pid'));
-      if (asInt == id) return '${p['name'] ?? 'Project'}';
+      if (asInt == id) return p;
     }
     return null;
+  }
+
+  String? projectNameFor(int? id) {
+    final project = projectFor(id);
+    if (project == null) return null;
+    return '${project['name'] ?? 'Project'}';
+  }
+
+  String projectSiteMetaFor(int? id) {
+    final project = projectFor(id);
+    if (project == null) return '';
+    final building = '${project['building_number'] ?? ''}'.trim();
+    final address = '${project['address'] ?? ''}'.trim();
+    return [
+      if (building.isNotEmpty) 'Bldg $building',
+      if (address.isNotEmpty) address,
+    ].join(' · ');
   }
 
   bool get isSupervisor => roleCode == 'gj';
@@ -144,6 +161,8 @@ class AuthState extends ChangeNotifier {
   bool get isAuthenticated => token != null && user != null;
 
   String get activeProjectName => user?.projectNameFor(activeProjectId) ?? 'No project';
+
+  String get activeProjectSiteMeta => user?.projectSiteMetaFor(activeProjectId) ?? '';
 
   ApiClient get api {
     _api.projectId = activeProjectId ?? user?.primaryProjectId;

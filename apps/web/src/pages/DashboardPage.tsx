@@ -7,6 +7,7 @@ import { KpiCard, KpiHero, type KpiTone } from "../components/ui/KpiCard";
 import { SkeletonCards, SkeletonRows } from "../components/ui/Skeleton";
 import styles from "./DashboardPage.module.css";
 import { toUserMessage } from "../api/errors";
+import { projectSiteMeta } from "../lib/projectSite";
 
 
 const PANEL_ROWS = 6;
@@ -121,7 +122,9 @@ export function DashboardPage() {
       : { label: "All clear", tone: "success" as KpiTone };
 
   const moneyApprovals = k?.customer_money
-    ? (k.customer_money.pending_booking_approvals ?? 0) + (k.customer_money.pending_payment_approvals ?? 0)
+    ? (k.customer_money.pending_booking_approvals ?? 0)
+      + (k.customer_money.pending_payment_approvals ?? 0)
+      + (k.customer_money.pending_refunds ?? 0)
     : 0;
 
   const waitingTotal =
@@ -198,13 +201,13 @@ export function DashboardPage() {
     k?.customer_money ? (
       <KpiCard
         key="money"
-        to="/materials/customer-money"
-        label="Money approvals"
+        to="/customers/bookings?queue=any"
+        label="Approvals"
         value={moneyApprovals}
         icon={<Icon.Wallet />}
         tone="success"
         status={pending(moneyApprovals)}
-        meta={`${k.customer_money.pending_refunds} refunds · ${k.customer_money.cancelled_mtd} cancelled this month`}
+        meta={`${k.customer_money.pending_booking_approvals ?? 0} bookings · ${k.customer_money.pending_payment_approvals ?? 0} payments · ${k.customer_money.pending_refunds ?? 0} refunds`}
       />
     ) : null,
   ].filter(Boolean);
@@ -214,14 +217,15 @@ export function DashboardPage() {
       <header className={styles.header}>
         <div>
           <p className={styles.eyebrow}>
-            {data?.project.name ?? "Project"} ·{" "}
-            {data?.date
+            {[data?.project.name ?? "Project", projectSiteMeta(data?.project), data?.date
               ? new Date(data.date).toLocaleDateString("en-IN", {
                   weekday: "long",
                   day: "numeric",
                   month: "short",
                 })
-              : "…"}
+              : "…"]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
           <h1 className={styles.title}>
             {greeting()}, {firstName}
@@ -251,10 +255,10 @@ export function DashboardPage() {
                   label="Total expense"
                   value={k.expenses.total}
                   format={money}
-                  meta={`${k.expenses.supplier_bills.count} supplier bills · ${k.expenses.additional.count} additional expenses`}
+                  meta={`${k.expenses.supplier_bills.count} billed materials · ${k.expenses.additional.count} additional expenses`}
                   icon={<Icon.Building />}
                   segments={[
-                    { label: "Supplier bills", value: k.expenses.supplier_bills.amount, tone: "accent" },
+                    { label: "Materials", value: k.expenses.supplier_bills.amount, tone: "accent" },
                     { label: "Additional", value: k.expenses.additional.amount, tone: "brand" },
                   ]}
                 />
@@ -262,12 +266,12 @@ export function DashboardPage() {
               {k.approved_mtd ? (
                 <KpiCard
                   to="/materials/deliveries?billing=not_billed"
-                  label="Bills approved this month"
+                  label="Billed this month"
                   value={k.approved_mtd.amount}
                   format={money}
                   icon={<Icon.Check />}
                   tone="success"
-                  meta={`${k.approved_mtd.count} bills · ${k.not_billed_deliveries ?? 0} deliveries not billed`}
+                  meta={`${k.approved_mtd.count} billed · ${k.not_billed_deliveries ?? 0} deliveries not billed`}
                 />
               ) : null}
               {k.expenses ? (

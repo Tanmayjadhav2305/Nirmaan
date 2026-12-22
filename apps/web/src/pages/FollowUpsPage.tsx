@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  enquiryStatusLabel,
   fetchFollowUps,
   markEnquiryFollowUpDone,
   markFollowUpDone,
+  stageLabel,
   type FollowUpBucket,
   type FollowUpFilters,
   type FollowUpItem,
@@ -109,7 +111,7 @@ export function FollowUpsPage() {
 
   function openItem(item: FollowUpItem) {
     if (item.kind === "enquiry") {
-      navigate("/customers/enquiries");
+      navigate(`/customers/enquiries?id=${item.id}`);
     } else {
       navigate(`/customers/bookings/${item.id}`);
     }
@@ -122,7 +124,7 @@ export function FollowUpsPage() {
           <p className={styles.eyebrow}>Customers</p>
           <h1 className={styles.title}>Follow-ups</h1>
           <p className={styles.lede}>
-            Enquiries and bookings that need a call — overdue, today, and this week.
+            Enquiries and bookings that need a call.
           </p>
         </div>
       </header>
@@ -159,16 +161,24 @@ export function FollowUpsPage() {
                 <span>{meta.total}</span>
               </div>
               {items.map((item) => (
-                <article key={keyOf(item)} className={board.card} style={{ cursor: "default" }}>
+                <article
+                  key={keyOf(item)}
+                  className={board.card}
+                  onClick={() => openItem(item)}
+                >
                   <div className={board.cardTop}>
                     <div>
                       <p className={board.cardName}>
                         {item.title ?? item.customer_name}
                       </p>
                       <div className={board.flat}>
-                        {(item.kind ?? "booking").toUpperCase()}
+                        {item.kind === "enquiry" ? "Enquiry" : "Booking"}
                         {item.flat?.label ? ` · ${item.flat.label}` : ""}
-                        {item.status ? ` · ${item.status.replaceAll("_", " ")}` : ""}
+                        {item.kind === "enquiry" && item.status
+                          ? ` · ${enquiryStatusLabel(item.status)}`
+                          : item.kind === "booking" && item.stage
+                            ? ` · ${stageLabel(item.stage)}`
+                            : ""}
                       </div>
                     </div>
                   </div>
@@ -179,14 +189,27 @@ export function FollowUpsPage() {
                       : ""}
                   </p>
                   <div className={board.actions}>
-                    <Button variant="ghost" onClick={() => openItem(item)}>
+                    <Button
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openItem(item);
+                      }}
+                    >
                       Open
                     </Button>
-                    <Button onClick={() => void onDone(item)}>Done</Button>
+                    <Button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onDone(item);
+                      }}
+                    >
+                      Done
+                    </Button>
                   </div>
                 </article>
               ))}
-              {!items.length ? <p className={styles.empty}>Nothing here.</p> : null}
+              {!items.length ? <p className={styles.empty}>Nothing due.</p> : null}
               {meta.current_page < meta.last_page ? (
                 <Button
                   variant="secondary"

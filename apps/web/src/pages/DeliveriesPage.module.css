@@ -557,3 +557,28 @@
   color: var(--text-muted);
   font-size: 12px;
 }
+
+.lineList {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 16px;
+}
+
+.lineRow {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.lineMeta {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}

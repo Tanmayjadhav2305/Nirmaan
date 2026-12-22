@@ -16,6 +16,19 @@ export type DeliverySummary = {
 
 export type DeliveryBillingStatus = "not_billed" | "billed";
 
+export type DeliveryLine = {
+  id: number;
+  material_id: number;
+  material?: { id: number; name: string } | null;
+  quantity: number;
+  unit: string;
+  status: DeliveryBillingStatus;
+  rate: number | null;
+  amount: number | null;
+  suggested_rate?: number | null;
+  billed_at: string | null;
+};
+
 export type DeliveryRow = {
   id: number;
   number: string;
@@ -29,6 +42,7 @@ export type DeliveryRow = {
   gps_inside_boundary: boolean | null;
   supplier?: { id: number; name: string };
   material?: { id: number; name: string };
+  lines?: DeliveryLine[];
   unload_location?: { id: number; name: string } | null;
   logger?: { id: number; name: string };
   bill?: { id: number; bill_no: string; status: string } | null;
@@ -72,6 +86,27 @@ export function fetchDeliveries(token: string, filters: DeliveryFilters = {}) {
 
 export function fetchDelivery(token: string, id: number) {
   return apiRequest<{ data: DeliveryRow }>(`/deliveries/${id}`, { token });
+}
+
+export function tickDeliveryLines(token: string, lineIds: number[]) {
+  return apiRequest<{ data: DeliveryRow[]; message: string }>("/deliveries/tick", {
+    token,
+    method: "POST",
+    body: JSON.stringify({ line_ids: lineIds }),
+  });
+}
+
+export function materialLabel(row: DeliveryRow) {
+  const names = (row.lines ?? []).map((line) => line.material?.name).filter(Boolean);
+  if (names.length) return names.join(", ");
+  return row.material?.name ?? "Material";
+}
+
+export function quantityLabel(row: DeliveryRow) {
+  const lines = row.lines ?? [];
+  if (lines.length > 1) return `${lines.length} materials`;
+  if (lines.length === 1) return `${lines[0].quantity} ${lines[0].unit}`;
+  return `${row.quantity} ${row.unit}`;
 }
 
 export function billingLabel(status: string) {

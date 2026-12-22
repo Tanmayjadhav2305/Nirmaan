@@ -255,9 +255,9 @@ export function ExpenseRegisterPage() {
           <p className={styles.eyebrow}>Expenses</p>
           <h1 className={styles.title}>Expense register</h1>
           <p className={styles.lede}>
-            Supplier bills and additional site expenses in one place, across{" "}
-            {multiProject ? "your projects" : "the project"}. Only approved bills and verified expenses
-            count toward totals.
+            Billed deliveries, earlier supplier bills, and additional site expenses in one place, across{" "}
+            {multiProject ? "your projects" : "the project"}. Ticked deliveries, approved bills, and
+            verified expenses count toward totals. Materials are grouped by name.
           </p>
         </div>
         <div className={x.headerActions}>
@@ -276,7 +276,7 @@ export function ExpenseRegisterPage() {
           <span>{totals?.rows ?? 0} entries shown</span>
         </div>
         <div className={fields.summaryItem}>
-          <span>Supplier bills</span>
+          <span>Materials</span>
           <strong>{money(totals?.bills ?? 0)}</strong>
         </div>
         <div className={fields.summaryItem}>
@@ -306,10 +306,11 @@ export function ExpenseRegisterPage() {
         ) : null}
         <FilterSelect
           label="Type"
-          allLabel="Bills and expenses"
+          allLabel="All types"
           value={filters.kind}
           onChange={(kind) => patch({ kind })}
           options={[
+            { value: "delivery", label: "Billed deliveries" },
             { value: "bill", label: "Supplier bills" },
             { value: "expense", label: "Additional expenses" },
           ]}
@@ -414,7 +415,7 @@ export function ExpenseRegisterPage() {
               <div className={x.legend}>
                 <span>
                   <i className={`${x.dot} ${x.fillBills}`} />
-                  Supplier bills
+                  Materials
                 </span>
                 <span>
                   <i className={`${x.dot} ${x.fillExtra}`} />
@@ -486,14 +487,17 @@ export function ExpenseRegisterPage() {
                   {multiProject ? <td>{projectName(row.project.id)}</td> : null}
                   <td className={styles.mono}>
                     {row.reference}
-                    <span className={`${fields.note} ${row.kind === "bill" ? x.typeBill : x.typeExpense}`}>
-                      {row.kind === "bill" ? "Supplier bill" : "Additional expense"}
+                    <span className={`${fields.note} ${row.kind === "expense" ? x.typeExpense : x.typeBill}`}>
+                      {row.kind === "bill" ? "Supplier bill" : row.kind === "delivery" ? "Billed delivery" : "Additional expense"}
                     </span>
                   </td>
                   <td>
                     {row.title}
                     <span className={fields.note}>
-                      {[row.kind === "expense" ? row.category : null, row.kind === "expense" ? row.party : null]
+                      {[
+                        row.kind === "expense" || row.kind === "delivery" ? row.category : null,
+                        row.kind === "expense" || row.kind === "delivery" ? row.party : null,
+                      ]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>
@@ -629,11 +633,19 @@ function RowDrawer({
             <dt>Project</dt>
             <dd>{projectName}</dd>
             <dt>Type</dt>
-            <dd>{row.kind === "bill" ? "Supplier bill" : "Additional expense"}</dd>
+            <dd>
+              {row.kind === "bill" ? "Supplier bill" : row.kind === "delivery" ? "Billed delivery" : "Additional expense"}
+            </dd>
             <dt>Date</dt>
             <dd>{fmtDate(row.date)}</dd>
-            <dt>{row.kind === "bill" ? "Supplier" : "Category"}</dt>
-            <dd>{row.kind === "bill" ? row.title : row.category}</dd>
+            <dt>{row.kind === "expense" ? "Category" : "Supplier"}</dt>
+            <dd>{row.kind === "expense" ? row.category : row.kind === "delivery" ? row.party : row.title}</dd>
+            {row.kind === "delivery" ? (
+              <>
+                <dt>Material</dt>
+                <dd>{row.category}</dd>
+              </>
+            ) : null}
             {row.kind === "expense" ? (
               <>
                 <dt>Paid to</dt>
@@ -655,7 +667,7 @@ function RowDrawer({
           </dl>
 
           <div>
-            <strong>{row.kind === "bill" ? "Bill copy" : "Receipts"}</strong>
+            <strong>{row.kind === "bill" ? "Bill copy" : row.kind === "delivery" ? "Delivery photos" : "Receipts"}</strong>
             {row.receipts.length ? (
               row.receipts.some((u) => u.toLowerCase().endsWith(".pdf")) ? (
                 <ul>
@@ -679,7 +691,11 @@ function RowDrawer({
 
           <div>
             <strong>History</strong>
-            <HistoryTimeline module={row.history_module} id={row.id} projectId={row.project.id} />
+            <HistoryTimeline
+              module={row.history_module}
+              id={row.kind === "delivery" ? (row.delivery_id ?? row.id) : row.id}
+              projectId={row.project.id}
+            />
           </div>
         </div>
       </aside>

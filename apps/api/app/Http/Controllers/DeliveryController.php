@@ -6,6 +6,7 @@ use App\Http\Resources\DeliveryResource;
 use App\Models\AgreedRate;
 use App\Models\Delivery;
 use App\Models\DeliveryAttachment;
+use App\Models\DeliveryLine;
 use App\Models\Material;
 use App\Models\ProjectMaterialPlan;
 use App\Models\Role;
@@ -45,7 +46,7 @@ class DeliveryController extends Controller
         ]);
 
         $query = Delivery::query()
-            ->with(['supplier', 'material', 'unloadLocation', 'logger', 'bills:id,bill_no,status'])
+            ->with(['supplier', 'material', 'lines.material', 'unloadLocation', 'logger', 'bills:id,bill_no,status'])
             ->withCount('attachments')
             ->where('project_id', $project->id)
             ->orderByDesc('received_at');
@@ -60,7 +61,11 @@ class DeliveryController extends Controller
         }
 
         if ($request->filled('material_id')) {
-            $query->where('material_id', $request->integer('material_id'));
+            $materialId = $request->integer('material_id');
+            $query->where(function ($builder) use ($materialId) {
+                $builder->where('material_id', $materialId)
+                    ->orWhereHas('lines', fn ($line) => $line->where('material_id', $materialId));
+            });
         }
 
         $tz = config('app.timezone');
@@ -79,7 +84,8 @@ class DeliveryController extends Controller
                     ->orWhere('vehicle_no', $like, $q)
                     ->orWhere('challan_no', $like, $q)
                     ->orWhereHas('supplier', fn ($s) => $s->where('name', $like, $q))
-                    ->orWhereHas('material', fn ($m) => $m->where('name', $like, $q));
+                    ->orWhereHas('material', fn ($m) => $m->where('name', $like, $q))
+                    ->orWhereHas('lines.material', fn ($m) => $m->where('name', $like, $q));
             });
         }
 
@@ -90,11 +96,7 @@ class DeliveryController extends Controller
         $deliveries = $query->paginate(min(max((int) $request->integer('per_page', 25), 1), 100));
 
         // One grouped query instead of N per-material sums
-        $receivedByMaterial = Delivery::query()
-            ->where('project_id', $project->id)
-            ->selectRaw('material_id, COALESCE(SUM(quantity), 0) as received')
-            ->groupBy('material_id')
-            ->pluck('received', 'material_id');
+        $receivedByMaterial = $this->receivedByMaterial($project->id);
 
         $summaries = $this->hidesPlannedQty($user)
             ? collect()
@@ -125,10 +127,95 @@ class DeliveryController extends Controller
             return response()->json(['message' => 'Your role cannot perform this action.'], 403);
         }
 
-        $delivery->load(['supplier', 'material', 'unloadLocation', 'logger', 'attachments', 'bills:id,bill_no,status']);
+        $delivery->load(['supplier', 'material', 'lines.material', 'unloadLocation', 'logger', 'attachments', 'bills:id,bill_no,status']);
+        $this->attachSuggestedRates($delivery);
 
         return response()->json([
             'data' => new DeliveryResource($delivery),
+        ]);
+    }
+
+    /** Owner and accounts tick received materials as billed. Planned qty already dropped when logged. */
+    public function tick(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $project = ProjectAccess::requireProject($request, $user);
+
+        if (! $user->hasRole(Role::KS, Role::MC)) {
+            return response()->json(['message' => 'Only accounts and the owner can mark deliveries billed.'], 403);
+        }
+
+        $data = $request->validate([
+            'line_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'line_ids.*' => ['integer', 'distinct'],
+        ]);
+
+        $ids = array_map('intval', $data['line_ids']);
+
+        $updated = DB::transaction(function () use ($ids, $project, $user) {
+            $lines = DeliveryLine::query()
+                ->with(['material', 'delivery'])
+                ->whereIn('id', $ids)
+                ->lockForUpdate()
+                ->get();
+
+            if ($lines->count() !== count($ids)) {
+                throw ValidationException::withMessages(['line_ids' => 'Some selected materials no longer exist.']);
+            }
+
+            $missing = [];
+            foreach ($lines as $line) {
+                $delivery = $line->delivery;
+                if (! $delivery || $delivery->project_id !== $project->id) {
+                    throw ValidationException::withMessages(['line_ids' => 'A selected material is not on this project.']);
+                }
+                if ($line->status === DeliveryLine::STATUS_BILLED) {
+                    throw ValidationException::withMessages([
+                        'line_ids' => ($line->material?->name ?? 'A material').' on '.$delivery->number.' is already billed.',
+                    ]);
+                }
+
+                $onDate = $delivery->received_at?->toDateString() ?? now()->toDateString();
+                $rate = AgreedRate::rateFor(
+                    $project->id,
+                    (int) $delivery->supplier_id,
+                    (int) $line->material_id,
+                    (string) $line->unit,
+                    $onDate,
+                );
+                if ($rate === null) {
+                    $missing[] = ($line->material?->name ?? 'Material').' ('.$line->unit.')';
+                    continue;
+                }
+
+                $line->update([
+                    'status' => DeliveryLine::STATUS_BILLED,
+                    'billed_via' => DeliveryLine::VIA_TICK,
+                    'rate' => $rate,
+                    'amount' => round((float) $line->quantity * $rate, 2),
+                    'billed_by' => $user->id,
+                    'billed_at' => now(),
+                ]);
+            }
+
+            if ($missing !== []) {
+                throw ValidationException::withMessages([
+                    'line_ids' => 'Set an agreed rate before billing: '.implode(', ', $missing).'.',
+                ]);
+            }
+
+            $deliveryIds = $lines->pluck('delivery_id')->unique()->all();
+            Delivery::query()->whereIn('id', $deliveryIds)->get()->each->refreshBillingStatus();
+
+            return Delivery::query()
+                ->with(['supplier', 'material', 'lines.material', 'unloadLocation', 'logger', 'attachments', 'bills:id,bill_no,status'])
+                ->whereIn('id', $deliveryIds)
+                ->get();
+        });
+
+        return response()->json([
+            'data' => DeliveryResource::collection($updated)->resolve(),
+            'message' => 'Marked billed. Amounts are on the expense register.',
         ]);
     }
 
@@ -143,9 +230,14 @@ class DeliveryController extends Controller
 
         $data = $request->validate([
             'supplier_id' => ['required', 'exists:suppliers,id'],
-            'material_id' => ['required', 'exists:materials,id'],
-            'quantity' => ['required', 'numeric', 'gt:0'],
-            'unit' => ['required', 'string', 'max:32'],
+            // Older app builds still send one material on the delivery itself.
+            'material_id' => ['required_without:lines', 'nullable', 'exists:materials,id'],
+            'quantity' => ['required_without:lines', 'nullable', 'numeric', 'gt:0'],
+            'unit' => ['required_without:lines', 'nullable', 'string', 'max:32'],
+            'lines' => ['required_without:material_id', 'nullable', 'array', 'min:1', 'max:20'],
+            'lines.*.material_id' => ['required', 'exists:materials,id'],
+            'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'lines.*.unit' => ['required', 'string', 'max:32'],
             'vehicle_no' => ['nullable', 'string', 'max:64'],
             'challan_no' => ['nullable', 'string', 'max:64'],
             'remarks' => ['nullable', 'string', 'max:500'],
@@ -168,6 +260,8 @@ class DeliveryController extends Controller
             'challan_photos.max' => 'You can attach up to '.self::MAX_PHOTOS.' challan photos.',
         ]);
 
+        $lines = $this->normalizedLines($data);
+
         $materialPhotos = Uploads::many($request, 'material_photo', 'material_photos');
         $challanPhotos = Uploads::many($request, 'challan_photo', 'challan_photos');
 
@@ -177,14 +271,16 @@ class DeliveryController extends Controller
             ]);
         }
 
-        $delivery = DB::transaction(function () use ($data, $project, $user, $materialPhotos, $challanPhotos) {
+        $first = $lines[0];
+
+        $delivery = DB::transaction(function () use ($data, $lines, $first, $project, $user, $materialPhotos, $challanPhotos) {
             $delivery = Delivery::query()->create([
                 'project_id' => $project->id,
                 'number' => 'TMP-'.Str::uuid()->toString(),
                 'supplier_id' => $data['supplier_id'],
-                'material_id' => $data['material_id'],
-                'quantity' => $data['quantity'],
-                'unit' => $data['unit'],
+                'material_id' => $first['material_id'],
+                'quantity' => $first['quantity'],
+                'unit' => $first['unit'],
                 'vehicle_no' => $data['vehicle_no'] ?? null,
                 'challan_no' => $data['challan_no'] ?? null,
                 'remarks' => isset($data['remarks']) ? (trim($data['remarks']) ?: null) : null,
@@ -198,6 +294,15 @@ class DeliveryController extends Controller
 
             // Derived from the row id so concurrent saves can never collide.
             $delivery->update(['number' => 'DL-'.str_pad((string) $delivery->id, 4, '0', STR_PAD_LEFT)]);
+
+            foreach (array_slice($lines, 1) as $line) {
+                $delivery->lines()->create([
+                    'material_id' => $line['material_id'],
+                    'quantity' => $line['quantity'],
+                    'unit' => $line['unit'],
+                    'status' => DeliveryLine::STATUS_NOT_BILLED,
+                ]);
+            }
 
             foreach ($materialPhotos as $file) {
                 DeliveryAttachment::query()->create([
@@ -221,17 +326,14 @@ class DeliveryController extends Controller
             return $delivery;
         });
 
-        $delivery->load(['supplier', 'material', 'unloadLocation', 'logger', 'attachments']);
+        $delivery->load(['supplier', 'material', 'lines.material', 'unloadLocation', 'logger', 'attachments']);
 
         $plan = ProjectMaterialPlan::query()
             ->where('project_id', $project->id)
             ->where('material_id', $delivery->material_id)
             ->first();
 
-        $received = (float) Delivery::query()
-            ->where('project_id', $project->id)
-            ->where('material_id', $delivery->material_id)
-            ->sum('quantity');
+        $received = (float) ($this->receivedByMaterial($project->id)[$delivery->material_id] ?? 0);
 
         return response()->json([
             'data' => new DeliveryResource($delivery),
@@ -242,6 +344,41 @@ class DeliveryController extends Controller
                 'planned' => $plan && ! $this->hidesPlannedQty($user) ? (float) $plan->planned_qty : null,
             ],
         ], 201);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return list<array{material_id: int, quantity: float, unit: string}>
+     */
+    private function normalizedLines(array $data): array
+    {
+        $raw = ! empty($data['lines'])
+            ? $data['lines']
+            : [[
+                'material_id' => $data['material_id'],
+                'quantity' => $data['quantity'],
+                'unit' => $data['unit'],
+            ]];
+
+        $lines = [];
+        $seen = [];
+        foreach ($raw as $index => $line) {
+            $materialId = (int) $line['material_id'];
+            if (isset($seen[$materialId])) {
+                throw ValidationException::withMessages([
+                    'lines' => 'Same material appears twice. Combine the quantities.',
+                ]);
+            }
+            $seen[$materialId] = true;
+            $lines[] = [
+                'material_id' => $materialId,
+                'quantity' => (float) $line['quantity'],
+                'unit' => trim((string) $line['unit']),
+            ];
+            unset($index);
+        }
+
+        return $lines;
     }
 
     /** Site supervisors log what arrived; they must not see the planned order quantity. */
@@ -280,13 +417,15 @@ class DeliveryController extends Controller
         }
 
         $receivedAmountByMaterial = [];
-        $deliveryLines = Delivery::query()
-            ->where('project_id', $projectId)
-            ->get(['material_id', 'supplier_id', 'quantity', 'unit']);
+        $deliveryLines = DeliveryLine::query()
+            ->with('delivery:id,supplier_id,project_id')
+            ->whereHas('delivery', fn ($d) => $d->where('project_id', $projectId))
+            ->get(['id', 'delivery_id', 'material_id', 'quantity', 'unit']);
 
         foreach ($deliveryLines as $line) {
             $unitKey = Str::lower(trim($line->unit));
-            $supplierKey = $line->supplier_id.'|'.$line->material_id.'|'.$unitKey;
+            $supplierId = $line->delivery?->supplier_id;
+            $supplierKey = $supplierId.'|'.$line->material_id.'|'.$unitKey;
             $materialKey = $line->material_id.'|'.$unitKey;
             $rate = $rateBySupplier[$supplierKey] ?? $latestByMaterialUnit[$materialKey] ?? null;
             if ($rate === null) {
@@ -331,11 +470,7 @@ class DeliveryController extends Controller
         $user = $request->user();
         $project = ProjectAccess::requireProject($request, $user);
 
-        $receivedByMaterial = Delivery::query()
-            ->where('project_id', $project->id)
-            ->selectRaw('material_id, COALESCE(SUM(quantity), 0) as received')
-            ->groupBy('material_id')
-            ->pluck('received', 'material_id');
+        $receivedByMaterial = $this->receivedByMaterial($project->id);
 
         return response()->json([
             'suppliers' => Supplier::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
@@ -359,5 +494,33 @@ class DeliveryController extends Controller
                         'received_qty' => (float) ($receivedByMaterial[$plan->material_id] ?? 0),
                     ]),
         ]);
+    }
+
+    /** @return \Illuminate\Support\Collection<int|string, mixed> */
+    private function receivedByMaterial(int $projectId)
+    {
+        return DeliveryLine::query()
+            ->whereHas('delivery', fn ($d) => $d->where('project_id', $projectId))
+            ->selectRaw('material_id, COALESCE(SUM(quantity), 0) as received')
+            ->groupBy('material_id')
+            ->pluck('received', 'material_id');
+    }
+
+    private function attachSuggestedRates(Delivery $delivery): void
+    {
+        $onDate = $delivery->received_at?->toDateString() ?? now()->toDateString();
+        foreach ($delivery->lines as $line) {
+            if ($line->status === DeliveryLine::STATUS_BILLED) {
+                $line->suggested_rate = $line->rate !== null ? (float) $line->rate : null;
+                continue;
+            }
+            $line->suggested_rate = AgreedRate::rateFor(
+                (int) $delivery->project_id,
+                (int) $delivery->supplier_id,
+                (int) $line->material_id,
+                (string) $line->unit,
+                $onDate,
+            );
+        }
     }
 }

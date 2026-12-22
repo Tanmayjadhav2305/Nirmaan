@@ -113,22 +113,22 @@ export function StageDialog({
       title={override ? "Override stage" : `Move to ${stageLabel(stage)}`}
       description={
         override
-          ? `Currently ${stageLabel(booking.stage)}. Overrides skip the normal order and are recorded with your name and reason.`
-          : `From ${stageLabel(booking.stage)}.`
+          ? `Are you sure you want to move this booking from ${stageLabel(booking.stage)} outside the normal order?`
+          : `Are you sure you want to move this booking from ${stageLabel(booking.stage)} to ${stageLabel(stage)}?`
       }
       busy={busy}
       onClose={onClose}
       actions={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Back
+            No, go back
           </Button>
           <Button
             variant={override ? "danger" : "primary"}
             onClick={() => void submit()}
             disabled={busy || !ready}
           >
-            {busy ? "Saving…" : override ? "Override stage" : "Move stage"}
+            {busy ? "Saving…" : override ? "Yes, override stage" : "Yes, move stage"}
           </Button>
         </>
       }
@@ -199,10 +199,14 @@ export function StageDialog({
 /** Cancellation with a required reason and an optional follow-up for the reopened enquiry. */
 export function CancelBookingDialog({
   hasEnquiry,
+  customerName,
+  flatLabel,
   onSubmit,
   onClose,
 }: {
   hasEnquiry: boolean;
+  customerName: string;
+  flatLabel?: string | null;
   onSubmit: (reason: string, followUp?: { at: string; task?: string }) => Promise<void>;
   onClose: () => void;
 }) {
@@ -227,21 +231,17 @@ export function CancelBookingDialog({
 
   return (
     <Dialog
-      title="Cancel booking"
-      description={
-        hasEnquiry
-          ? "The flat is released and the linked enquiry goes back to In talks (unless the customer has another active booking). Payments and history are kept."
-          : "The flat is released. Payments and history are kept."
-      }
+      title="Are you sure?"
+      description={`Cancel the booking for ${customerName}${flatLabel ? ` on ${flatLabel}` : ""}? The flat becomes available again. Payments already recorded stay on this booking.`}
       busy={busy}
       onClose={onClose}
       actions={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Back
+            No, go back
           </Button>
           <Button variant="danger" onClick={() => void submit()} disabled={busy || !reason.trim()}>
-            {busy ? "Saving…" : "Cancel booking"}
+            {busy ? "Saving…" : "Yes, cancel booking"}
           </Button>
         </>
       }
@@ -267,7 +267,7 @@ export function CancelBookingDialog({
             <input
               value={task}
               maxLength={255}
-              placeholder="Offer another flat"
+              placeholder=""
               onChange={(e) => setTask(e.target.value)}
               disabled={!at}
             />
