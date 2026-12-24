@@ -98,9 +98,10 @@ class AuthUser {
   bool get isSupervisor => roleCode == 'gj';
   bool get isEngineer => roleCode == 'rm';
   bool get isOwner => roleCode == 'mc';
+  bool get isSales => roleCode == 'ps';
 
-  /// Office roles use the responsive web portal (Sales / Accounts / Owner).
-  bool get isOfficeRole => roleCode == 'ps' || roleCode == 'ks' || roleCode == 'mc';
+  /// Accounts and owner keep using the responsive web portal on the phone.
+  bool get isOfficeRole => roleCode == 'ks' || roleCode == 'mc';
 }
 
 /// One signed-in browser or phone, as returned by `/auth/sessions`.
